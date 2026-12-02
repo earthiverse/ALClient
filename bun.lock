@@ -5,7 +5,7 @@
     "": {
       "name": "alclient",
       "dependencies": {
-        "alpathfinder": "^0.6.0",
+        "alpathfinder": "^0.7.0",
         "axios": "^1.9.0",
         "is-number": "^7.0.0",
         "lru-cache": "^11.2.6",
@@ -273,7 +273,7 @@
 
     "ajv": ["ajv@6.14.0", "", { "dependencies": { "fast-deep-equal": "^3.1.1", "fast-json-stable-stringify": "^2.0.0", "json-schema-traverse": "^0.4.1", "uri-js": "^4.2.2" } }, "sha512-IWrosm/yrn43eiKqkfkHis7QioDleaXQHdDVPKg0FSwwd/DuvyX79TZnFOnYpB7dcsFAMmtFztZuXPDvSePkFw=="],
 
-    "alpathfinder": ["alpathfinder@0.6.0", "", { "dependencies": { "typed-adventureland": "^0.0.55" } }, "sha512-ytKxt8skr3JWQvTIdI/7drPJNhVUc5hUJcRkL3WwMCVNQG7AynSK9bPBtHsVZVZfZPAWfxwSqxZ3XbGjooSfYQ=="],
+    "alpathfinder": ["alpathfinder@0.7.0", "", { "dependencies": { "typed-adventureland": "^0.0.57" } }, "sha512-TxCjRCq/O2ZkO92RlCFacQ7LohuuRjE9w73TFaUl0514IhOwT+1hj/q3CJj3oTICFBMT4ltwYBZRuhSt52CIlA=="],
 
     "ansi-escapes": ["ansi-escapes@4.3.2", "", { "dependencies": { "type-fest": "^0.21.3" } }, "sha512-gKXj5ALrKWQLsYG9jlTRmR/xKluxHV+Z9QEwNIgCfM1/uwPMCuzVVnh5mwTd+OuBZcwSIMbqssNWRm1lE51QaQ=="],
 
@@ -935,7 +935,7 @@
 
     "type-fest": ["type-fest@4.41.0", "", {}, "sha512-TeTSQ6H5YHvpqVwBRcnLDCBnDOHWYu7IvGbHT6N8AOymcr9PJGjc1GTtiWZTYg0NCgYwvnYWEkVChQAr9bjfwA=="],
 
-    "typed-adventureland": ["typed-adventureland@0.0.55", "", { "dependencies": { "@types/jquery": "3.2.0", "@types/pixi.js": "4.8.2", "@types/socket.io": "1.4" } }, "sha512-PvSW71OlsbXQDuQoVaca8zv6OqxIwbCmUTiH/2RMzANao9gwKabTXDjiefx7zS2tsAM9zH7VjQeTbIHmtbtDIA=="],
+    "typed-adventureland": ["typed-adventureland@0.0.57", "", { "dependencies": { "@types/jquery": "3.2.0", "@types/pixi.js": "4.8.2", "@types/socket.io": "1.4" } }, "sha512-LySyLbSSDVGSIMNDFSvmNrRfJ4ILFz5rOLFRgCQGXw3ZIqgqbuxUWRd+tTrHV3nH+z5/RqnOxdrzt+M9Aw4Z/A=="],
 
     "typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
