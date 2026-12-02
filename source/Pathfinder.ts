@@ -116,10 +116,10 @@ export class Pathfinder {
     public static getPath(from: NodeData, to: NodeData, options?: PathfinderOptions): PathNode[] {
         if (!this.G || !this.prepared) throw new Error("Prepare pathfinding before querying getPath()!")
 
-        const speed = options?.avoidTownWarps ? 100_000 : (options?.speed ?? 50)
         const rawPath = alpathfinder.getPath(from.map as MapKey, from.x, from.y, to.map as MapKey, to.x, to.y, {
-            speed,
+            speed: options?.speed ?? 50,
             avoidMaps: options?.avoidMaps ?? [],
+            avoidTown: options?.avoidTownWarps ?? false,
         })
 
         if (!rawPath || rawPath.length === 0) {
