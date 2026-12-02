@@ -120,6 +120,7 @@ export class Pathfinder {
             speed: options?.speed ?? 50,
             avoidMaps: options?.avoidMaps ?? [],
             avoidTown: options?.avoidTownWarps ?? false,
+            getWithin: options?.getWithin ?? 0,
         })
 
         if (!rawPath || rawPath.length === 0) {
