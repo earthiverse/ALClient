@@ -5318,7 +5318,7 @@ export class Character extends Observer implements CharacterData {
                             const distance = Pathfinder.computePathCost(potentialPath)
                             if (distance < closestDistance) {
                                 path = potentialPath
-                                fixedTo = path[path.length - 1]
+                                fixedTo = location as IPosition & { map: MapName }
                                 closestDistance = distance
                             }
                         } catch (e) {
@@ -5348,7 +5348,7 @@ export class Character extends Observer implements CharacterData {
                             const distance = Pathfinder.computePathCost(potentialPath)
                             if (distance < closestDistance) {
                                 path = potentialPath
-                                fixedTo = path[path.length - 1]
+                                fixedTo = location as IPosition & { map: MapName }
                                 closestDistance = distance
                             }
                         } catch (e) {
@@ -5391,7 +5391,7 @@ export class Character extends Observer implements CharacterData {
                             const distance = Pathfinder.computePathCost(potentialPath)
                             if (distance < closestDistance) {
                                 path = potentialPath
-                                fixedTo = path[path.length - 1]
+                                fixedTo = location as IPosition & { map: MapName }
                                 closestDistance = distance
                             }
                         } catch (e) {

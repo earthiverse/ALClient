@@ -1,6 +1,7 @@
+import { jest } from "@jest/globals"
 import { Game } from "./Game"
 import { Character } from "./Character"
-import type { ServerData } from "./definitions/adventureland-server"
+import type { CharacterData, ServerData } from "./definitions/adventureland-server"
 import { Entity } from "./Entity"
 import { Pathfinder } from "./Pathfinder"
 import { Tools } from "./Tools"
@@ -1769,4 +1770,190 @@ test("Character.knock", async () => {
     priest.y = locationBackup.y
     priest.rip = ripBackup
     priest.ready = readyBackup
+})
+
+describe("Character.smartMove", () => {
+    test("moves within getWithin of NPC target instead of double-applying getWithin", async () => {
+        const locationBackup = { map: priest.map, in: priest.in, x: priest.x, y: priest.y }
+        const ripBackup = priest.rip
+        const readyBackup = priest.ready
+        const smartMovingBackup = priest.smartMoving
+
+        const mhLocation = Pathfinder.locateNPC("monsterhunter")[0]
+        expect(mhLocation).toBeDefined()
+
+        const moveSpy = jest.spyOn(priest, "move").mockImplementation(async (x: number, y: number) => {
+            priest.x = x
+            priest.y = y
+            return { map: priest.map, x, y }
+        })
+
+        try {
+            priest.ready = true
+            priest.rip = false
+            priest.map = mhLocation.map as MapName
+            priest.in = mhLocation.map
+            priest.x = mhLocation.x
+            priest.y = mhLocation.y + 500
+
+            const result = await priest.smartMove("monsterhunter", { getWithin: 350 })
+            expect(moveSpy).toHaveBeenCalled()
+            expect(Tools.distance(result, mhLocation)).toBeLessThanOrEqual(350.001)
+            expect(priest.smartMoving).toBeUndefined()
+
+            // Calling smartMove again once already within getWithin of the real NPC should skip moving
+            moveSpy.mockClear()
+            const alreadyThere = await priest.smartMove("monsterhunter", { getWithin: 350 })
+            expect(moveSpy).not.toHaveBeenCalled()
+            expect(Tools.distance(alreadyThere, mhLocation)).toBeLessThanOrEqual(350.001)
+
+            // Verify resolveOnFinalMoveStart still passes resolveOnStart on the final move
+            priest.x = mhLocation.x
+            priest.y = mhLocation.y + 500
+            moveSpy.mockClear()
+            await priest.smartMove("monsterhunter", { getWithin: 350, resolveOnFinalMoveStart: true })
+            expect(moveSpy).toHaveBeenCalled()
+            const lastCallOptions = moveSpy.mock.calls[moveSpy.mock.calls.length - 1]?.[2]
+            expect(lastCallOptions).toEqual(expect.objectContaining({ resolveOnStart: true }))
+        } finally {
+            moveSpy.mockRestore()
+            priest.map = locationBackup.map
+            priest.in = locationBackup.in
+            priest.x = locationBackup.x
+            priest.y = locationBackup.y
+            priest.rip = ripBackup
+            priest.ready = readyBackup
+            priest.smartMoving = smartMovingBackup
+        }
+    })
+
+    test("moves within getWithin of monster target instead of double-applying getWithin", async () => {
+        const locationBackup = { map: priest.map, in: priest.in, x: priest.x, y: priest.y }
+        const ripBackup = priest.rip
+        const readyBackup = priest.ready
+        const smartMovingBackup = priest.smartMoving
+
+        const gooLocation = Pathfinder.locateMonster("goo")[0]
+        expect(gooLocation).toBeDefined()
+
+        const moveSpy = jest.spyOn(priest, "move").mockImplementation(async (x: number, y: number) => {
+            priest.x = x
+            priest.y = y
+            return { map: priest.map, x, y }
+        })
+
+        try {
+            priest.ready = true
+            priest.rip = false
+            priest.map = gooLocation.map as MapName
+            priest.in = gooLocation.map
+            priest.x = 401
+            priest.y = 1037
+
+            const result = await priest.smartMove("goo", { getWithin: 350 })
+            expect(moveSpy).toHaveBeenCalled()
+            expect(Tools.distance(result, gooLocation)).toBeLessThanOrEqual(350.001)
+        } finally {
+            moveSpy.mockRestore()
+            priest.map = locationBackup.map
+            priest.in = locationBackup.in
+            priest.x = locationBackup.x
+            priest.y = locationBackup.y
+            priest.rip = ripBackup
+            priest.ready = readyBackup
+            priest.smartMoving = smartMovingBackup
+        }
+    })
+
+    test("moves within getWithin of item-selling NPC target instead of double-applying getWithin", async () => {
+        const locationBackup = { map: priest.map, in: priest.in, x: priest.x, y: priest.y }
+        const ripBackup = priest.rip
+        const readyBackup = priest.ready
+        const smartMovingBackup = priest.smartMoving
+
+        const fancypots = Game.G.maps.main.npcs.find((n) => n.id === "fancypots")
+        expect(fancypots?.position).toBeDefined()
+        const fancypotsLocation: IPosition = {
+            map: "main",
+            x: fancypots.position[0],
+            y: fancypots.position[1],
+        }
+
+        const moveSpy = jest.spyOn(priest, "move").mockImplementation(async (x: number, y: number) => {
+            priest.x = x
+            priest.y = y
+            return { map: priest.map, x, y }
+        })
+
+        try {
+            priest.ready = true
+            priest.rip = false
+            priest.map = fancypotsLocation.map as MapName
+            priest.in = fancypotsLocation.map
+            priest.x = fancypotsLocation.x
+            priest.y = fancypotsLocation.y + 500
+
+            const result = await priest.smartMove("hpot0", { getWithin: 350 })
+            expect(moveSpy).toHaveBeenCalled()
+            expect(Tools.distance(result, fancypotsLocation)).toBeLessThanOrEqual(350.001)
+        } finally {
+            moveSpy.mockRestore()
+            priest.map = locationBackup.map
+            priest.in = locationBackup.in
+            priest.x = locationBackup.x
+            priest.y = locationBackup.y
+            priest.rip = ripBackup
+            priest.ready = readyBackup
+            priest.smartMoving = smartMovingBackup
+        }
+    })
+
+    test("does not shrink target on retry pathfinding when getWithin is set", async () => {
+        const locationBackup = { map: priest.map, in: priest.in, x: priest.x, y: priest.y }
+        const ripBackup = priest.rip
+        const readyBackup = priest.ready
+        const smartMovingBackup = priest.smartMoving
+
+        const mhLocation = Pathfinder.locateNPC("monsterhunter")[0]
+        expect(mhLocation).toBeDefined()
+
+        const getPathSpy = jest.spyOn(Pathfinder, "getPath")
+        const requestPlayerDataSpy = jest.spyOn(priest, "requestPlayerData").mockResolvedValue({} as CharacterData)
+        let failFirstMove = true
+        const moveSpy = jest.spyOn(priest, "move").mockImplementation(async (x: number, y: number) => {
+            if (failFirstMove) {
+                failFirstMove = false
+                throw new Error("move interrupted")
+            }
+            priest.x = x
+            priest.y = y
+            return { map: priest.map, x, y }
+        })
+
+        try {
+            priest.ready = true
+            priest.rip = false
+            priest.map = mhLocation.map as MapName
+            priest.in = mhLocation.map
+            priest.x = mhLocation.x - 350
+            priest.y = mhLocation.y + 350
+
+            const result = await priest.smartMove("monsterhunter", { getWithin: 350 })
+            expect(getPathSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
+            const retryTarget = getPathSpy.mock.calls[getPathSpy.mock.calls.length - 1]?.[1]
+            expect(retryTarget).toEqual(mhLocation)
+            expect(Tools.distance(result, mhLocation)).toBeLessThanOrEqual(350.001)
+        } finally {
+            moveSpy.mockRestore()
+            requestPlayerDataSpy.mockRestore()
+            getPathSpy.mockRestore()
+            priest.map = locationBackup.map
+            priest.in = locationBackup.in
+            priest.x = locationBackup.x
+            priest.y = locationBackup.y
+            priest.rip = ripBackup
+            priest.ready = readyBackup
+            priest.smartMoving = smartMovingBackup
+        }
+    })
 })
