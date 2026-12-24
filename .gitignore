@@ -71,3 +71,6 @@ G_*.json
 
 # Typescript build info
 *.tsbuildinfo
+
+# npm lockfile (this repo uses bun.lock)
+package-lock.json

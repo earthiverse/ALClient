@@ -5,7 +5,7 @@
     "": {
       "name": "alclient",
       "dependencies": {
-        "alpathfinder": "^0.7.0",
+        "alpathfinder": "^0.8.0",
         "axios": "^1.9.0",
         "is-number": "^7.0.0",
         "lru-cache": "^11.2.6",
@@ -273,7 +273,7 @@
 
     "ajv": ["ajv@6.14.0", "", { "dependencies": { "fast-deep-equal": "^3.1.1", "fast-json-stable-stringify": "^2.0.0", "json-schema-traverse": "^0.4.1", "uri-js": "^4.2.2" } }, "sha512-IWrosm/yrn43eiKqkfkHis7QioDleaXQHdDVPKg0FSwwd/DuvyX79TZnFOnYpB7dcsFAMmtFztZuXPDvSePkFw=="],
 
-    "alpathfinder": ["alpathfinder@0.7.0", "", { "dependencies": { "typed-adventureland": "^0.0.57" } }, "sha512-TxCjRCq/O2ZkO92RlCFacQ7LohuuRjE9w73TFaUl0514IhOwT+1hj/q3CJj3oTICFBMT4ltwYBZRuhSt52CIlA=="],
+    "alpathfinder": ["alpathfinder@0.8.0", "", { "peerDependencies": { "typed-adventureland": ">=0.0.57" } }, "sha512-2gQl2Cxn8+lJoEZgrD8eE1IEFmxMViQXBj8CBlM9E1Sl5XOLFFXcoRxyQqGexL6sourW/DIjPTBAa4iz5hjgNQ=="],
 
     "ansi-escapes": ["ansi-escapes@4.3.2", "", { "dependencies": { "type-fest": "^0.21.3" } }, "sha512-gKXj5ALrKWQLsYG9jlTRmR/xKluxHV+Z9QEwNIgCfM1/uwPMCuzVVnh5mwTd+OuBZcwSIMbqssNWRm1lE51QaQ=="],
 
