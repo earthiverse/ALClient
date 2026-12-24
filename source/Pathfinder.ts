@@ -1,5 +1,5 @@
 import * as alpathfinder from "alpathfinder"
-import type { GData as WasmGData, MapKey } from "typed-adventureland"
+import type { GData as WasmGData, ItemKey, MapKey } from "typed-adventureland"
 import type { IPosition } from "./definitions/adventureland.js"
 import type { GData, GMap, ItemName, MapName, MonsterName, NPCName } from "./definitions/adventureland-data.js"
 import type { NodeData, PathfinderOptions, PathNode } from "./definitions/pathfinder.js"
@@ -11,6 +11,58 @@ export class Pathfinder {
     protected static preparedMaps: Set<MapName> = new Set()
 
     protected static FIRST_MAP: MapName = "main"
+    protected static readonly CHEAT_PATHS: [MapName, number, number, number, number][] = [
+        // arena
+        ["arena", 199, -360, 233, -391],
+        ["arena", 565, -332, 531, -359],
+        // cave
+        ["cave", 121, -1051, 23, -1075],
+        // level1
+        ["level1", -271, 616, -297, 557],
+        // level2e
+        ["level2e", 295, 176, 329, 160],
+        ["level2e", 311, 240, 345, 237],
+        ["level2e", 487, 349, 471, 384],
+        // level2n
+        ["level2n", 97, -248, 71, -275],
+        // level2s
+        ["level2s", -121, 640, -87, 613],
+        ["level2s", 207, 416, 249, 424],
+        ["level2s", 199, 528, 233, 536],
+        ["level2s", 199, 581, 233, 573],
+        // level3
+        ["level3", 73, -387, 7, -403],
+        // level4
+        ["level4", 55, -8, 89, -16],
+        // main
+        ["main", -95, 229, -137, 248],
+        ["main", -95, 533, -137, 549],
+        ["main", -311, 149, -345, 160],
+        ["main", 303, 808, 433, 805],
+        // spookytown
+        ["spookytown", 95, 1264, 161, 1221],
+        // winter_cove
+        ["winter_cove", -607, -352, -729, -379],
+        ["winter_cove", -519, -1368, -585, -1475],
+        ["winter_cove", -423, -1720, -505, -1811],
+        ["winter_cove", -39, -1976, -153, -1955],
+        ["winter_cove", 41, -2040, 41, -2163],
+        ["winter_cove", 649, -347, 567, -256],
+        ["winter_cove", -287, -907, -337, -800],
+        ["winter_cove", -167, -896, -249, -939],
+        ["winter_cove", 7, -1024, 73, -1107],
+        ["winter_cove", 87, -1160, 185, -1203],
+        ["winter_cove", 247, -1203, 345, -1211],
+        ["winter_cove", 169, -1240, 71, -1315],
+        ["winter_cove", -23, -1336, -57, -1344],
+        ["winter_cove", -239, -1360, -305, -1379],
+        ["winter_cove", 329, -1744, 287, -1803],
+        ["winter_cove", 193, -1872, 119, -1955],
+        ["winter_cove", 313, -1619, 247, -1528],
+        ["winter_cove", 217, -1512, 151, -1587],
+        // winterland
+        ["winterland", 721, 277, 737, 352],
+    ]
     public static DOOR_COST = 0.812 // 812ms penalty_cd
     public static ENTER_COST = 0.812 // 812ms penalty_cd
     public static LEAVE_COST = 0.812 // 812ms penalty_cd
@@ -77,8 +129,6 @@ export class Pathfinder {
         } else if (link?.method == "town") {
             if (options?.avoidTownWarps) return Number.POSITIVE_INFINITY
             else return Pathfinder.TOWN_COST
-        } else if (link?.method == "unknown") {
-            return Number.POSITIVE_INFINITY
         }
 
         // We are walking
@@ -116,12 +166,33 @@ export class Pathfinder {
     public static getPath(from: NodeData, to: NodeData, options?: PathfinderOptions): PathNode[] {
         if (!this.G || !this.prepared) throw new Error("Prepare pathfinding before querying getPath()!")
 
-        const rawPath = alpathfinder.getPath(from.map as MapKey, from.x, from.y, to.map as MapKey, to.x, to.y, {
+        const pathOptions: alpathfinder.PathOptions = {
             speed: options?.speed ?? 50,
             avoidMaps: options?.avoidMaps ?? [],
             avoidTown: options?.avoidTownWarps ?? false,
             getWithin: options?.getWithin ?? 0,
-        })
+        }
+        if (options?.keys !== undefined) {
+            pathOptions.keys = options.keys as ItemKey[]
+        }
+        const fromInstance = options?.fromInstance ?? from.in
+        if (fromInstance !== undefined) {
+            pathOptions.fromInstance = fromInstance
+        }
+        const toInstance = options?.toInstance ?? to.in
+        if (toInstance !== undefined) {
+            pathOptions.toInstance = toInstance
+        }
+
+        const rawPath = alpathfinder.getPath(
+            from.map as MapKey,
+            from.x,
+            from.y,
+            to.map as MapKey,
+            to.x,
+            to.y,
+            pathOptions,
+        )
 
         if (!rawPath || rawPath.length === 0) {
             throw new Error(
@@ -182,7 +253,6 @@ export class Pathfinder {
         } = {},
     ): Promise<void> {
         if (!g) throw new Error("Please provide GData. You can use Game.getGData().")
-        this.G = g
 
         if (!options) options = {}
         if (options.showConsole) console.debug("Preparing pathfinding...")
@@ -196,16 +266,16 @@ export class Pathfinder {
                 const map = mapsToInclude[i]
 
                 // Add the connected maps
-                if (this.G.maps[map]?.doors) {
-                    for (const door of this.G.maps[map].doors) {
+                if (g.maps?.[map]?.doors) {
+                    for (const door of g.maps[map].doors) {
                         if (!mapsToInclude.includes(door[4] as MapName)) mapsToInclude.push(door[4] as MapName)
                     }
                 }
             }
 
             // Add maps that we can reach through the teleporter
-            if (this.G.npcs?.transporter?.places) {
-                for (const map in this.G.npcs.transporter.places) {
+            if (g.npcs?.transporter?.places) {
+                for (const map in g.npcs.transporter.places) {
                     if (!mapsToInclude.includes(map as MapName)) mapsToInclude.push(map as MapName)
                 }
             }
@@ -220,76 +290,28 @@ export class Pathfinder {
         if (options.remove_goobrawl) mapsToInclude = mapsToInclude.filter((m) => m !== "goobrawl")
         if (options.remove_test) mapsToInclude = mapsToInclude.filter((m) => m !== "test")
 
-        if (options.cheat) {
-            const cheatPathList: [MapName, number, number, number, number][] = [
-                // arena
-                ["arena", 199, -360, 233, -391],
-                ["arena", 565, -332, 531, -359],
-                // cave
-                ["cave", 121, -1051, 23, -1075],
-                // level1
-                ["level1", -271, 616, -297, 557],
-                // level2e
-                ["level2e", 295, 176, 329, 160],
-                ["level2e", 311, 240, 345, 237],
-                ["level2e", 487, 349, 471, 384],
-                // level2n
-                ["level2n", 97, -248, 71, -275],
-                // level2s
-                ["level2s", -121, 640, -87, 613],
-                ["level2s", 207, 416, 249, 424],
-                ["level2s", 199, 528, 233, 536],
-                ["level2s", 199, 581, 233, 573],
-                // level3
-                ["level3", 73, -387, 7, -403],
-                // level4
-                ["level4", 55, -8, 89, -16],
-                // main
-                ["main", -95, 229, -137, 248],
-                ["main", -95, 533, -137, 549],
-                ["main", -311, 149, -345, 160],
-                ["main", 303, 808, 433, 805],
-                // spookytown
-                ["spookytown", 95, 1264, 161, 1221],
-                // winter_cove
-                ["winter_cove", -607, -352, -729, -379],
-                ["winter_cove", -519, -1368, -585, -1475],
-                ["winter_cove", -423, -1720, -505, -1811],
-                ["winter_cove", -39, -1976, -153, -1955],
-                ["winter_cove", 41, -2040, 41, -2163],
-                ["winter_cove", 649, -347, 567, -256],
-                ["winter_cove", -287, -907, -337, -800],
-                ["winter_cove", -167, -896, -249, -939],
-                ["winter_cove", 7, -1024, 73, -1107],
-                ["winter_cove", 87, -1160, 185, -1203],
-                ["winter_cove", 247, -1203, 345, -1211],
-                ["winter_cove", 169, -1240, 71, -1315],
-                ["winter_cove", -23, -1336, -57, -1344],
-                ["winter_cove", -239, -1360, -305, -1379],
-                ["winter_cove", 329, -1744, 287, -1803],
-                ["winter_cove", 193, -1872, 119, -1955],
-                ["winter_cove", 313, -1619, 247, -1528],
-                ["winter_cove", 217, -1512, 151, -1587],
-                // winterland
-                ["winterland", 721, 277, 737, 352],
-            ]
-
-            for (const [m, x1, y1, x2, y2] of cheatPathList) {
-                if (mapsToInclude.includes(m)) {
-                    alpathfinder.addCheatPath(m as MapKey, x1, y1, x2, y2)
+        // Calculate excluded maps from g.maps
+        const excludedMaps: MapKey[] = []
+        if (g.maps) {
+            for (const mapName in g.maps) {
+                if (!mapsToInclude.includes(mapName as MapName)) {
+                    excludedMaps.push(mapName as MapKey)
                 }
             }
         }
 
-        // Calculate excluded maps from g.maps
-        const excludedMaps: MapKey[] = []
-        for (const mapName in this.G.maps) {
-            if (!mapsToInclude.includes(mapName as MapName)) {
-                excludedMaps.push(mapName as MapKey)
+        // Prepare before mutating class state or cheat paths so invalid G throws cleanly
+        alpathfinder.prepare(g as unknown as WasmGData, excludedMaps)
+
+        for (const [m, x1, y1, x2, y2] of Pathfinder.CHEAT_PATHS) {
+            if (options.cheat && mapsToInclude.includes(m)) {
+                alpathfinder.addCheatPath(m as MapKey, x1, y1, x2, y2)
+            } else {
+                alpathfinder.removeCheatPath(m as MapKey, x1, y1, x2, y2)
             }
         }
 
-        alpathfinder.prepare(g as unknown as WasmGData, excludedMaps)
+        this.G = g
         this.prepared = true
         this.preparedMaps = new Set(mapsToInclude)
 

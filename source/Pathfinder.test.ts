@@ -3,6 +3,7 @@ import { Game } from "./Game"
 import { Pathfinder } from "./Pathfinder"
 import type { NodeData } from "./definitions/pathfinder"
 import type { IPosition } from "./definitions/adventureland"
+import type { GData } from "./definitions/adventureland-data"
 
 beforeAll(async () => {
     await Game.getGData(true, false)
@@ -35,6 +36,15 @@ test("Pathfinder.prepare", async () => {
     }).not.toThrow()
     expect(logMock).not.toHaveBeenCalled()
     expect(debugMock).toHaveBeenCalled()
+    expect(Pathfinder.canWalkPath({ map: "main", x: -95, y: 229 }, { map: "main", x: -137, y: 248 })).toBe(true)
+
+    // Re-preparing without cheat removes previously added cheat paths
+    await expect(Pathfinder.prepare(Game.G, { cheat: false, showConsole: false })).resolves.toBeUndefined()
+    expect(Pathfinder.canWalkPath({ map: "main", x: -95, y: 229 }, { map: "main", x: -137, y: 248 })).toBe(false)
+
+    // Invalid G throws without breaking previously prepared maps
+    await expect(Pathfinder.prepare({} as GData)).rejects.toThrow()
+    expect(Pathfinder.getGrid("main")).toBe(true)
 
     // Set log back to normal
     console.log = log
@@ -105,6 +115,38 @@ test("Pathfinder.getPath", async () => {
         expect(end.x).toEqual(4)
         expect(end.y).toEqual(5)
     }).not.toThrow()
+
+    // Omitting keys allows key-locked dungeon doors; empty keys blocks them
+    const cryptSpawn: NodeData = {
+        map: "crypt",
+        x: Game.G.maps.crypt.spawns[0][0],
+        y: Game.G.maps.crypt.spawns[0][1],
+    }
+    const cryptPath = Pathfinder.getPath(mainSpawn, cryptSpawn)
+    expect(cryptPath[cryptPath.length - 1].method).toBe("enter")
+    expect(() => Pathfinder.getPath(mainSpawn, cryptSpawn, { keys: [] })).toThrow()
+    const keyedCryptPath = Pathfinder.getPath(mainSpawn, cryptSpawn, { keys: ["cryptkey"] })
+    expect(keyedCryptPath[keyedCryptPath.length - 1].method).toBe("enter")
+
+    // Different dungeon instances on the same map exit and re-enter
+    const switchInstancePath = Pathfinder.getPath({ ...cryptSpawn, in: "crypt_a" }, { ...cryptSpawn, in: "crypt_b" })
+    expect(switchInstancePath.some((node) => node.map === "cave" && node.method === "door")).toBe(true)
+    expect(switchInstancePath[switchInstancePath.length - 1].method).toBe("enter")
+
+    // Same dungeon instance stays inside the map
+    const sameInstancePath = Pathfinder.getPath(
+        { ...cryptSpawn, in: "crypt_a" },
+        { map: "crypt", in: "crypt_a", x: cryptSpawn.x + 10, y: cryptSpawn.y },
+    )
+    expect(sameInstancePath.every((node) => node.map === "crypt" && node.method === "move")).toBe(true)
+
+    // Invalid PathOptions throws
+    expect(() =>
+        Pathfinder.getPath(mainSpawn, mainOffset, {
+            // @ts-expect-error -- verify WASM rejects invalid option types at runtime
+            speed: "fast",
+        }),
+    ).toThrow()
 })
 
 test("Pathfinder.locateCraftNPC", () => {

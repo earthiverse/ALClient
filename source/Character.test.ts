@@ -1956,4 +1956,125 @@ describe("Character.smartMove", () => {
             priest.smartMoving = smartMovingBackup
         }
     })
+
+    test("switches dungeon instances using fromInstance and toInstance without requiring a key", async () => {
+        const locationBackup = { map: priest.map, in: priest.in, x: priest.x, y: priest.y }
+        const itemsBackup = priest.items
+        const ripBackup = priest.rip
+        const readyBackup = priest.ready
+        const smartMovingBackup = priest.smartMoving
+
+        const cryptSpawn = Game.G.maps.crypt.spawns[0]
+        const moveSpy = jest.spyOn(priest, "move").mockImplementation(async (x: number, y: number) => {
+            priest.x = x
+            priest.y = y
+            return { map: priest.map, x, y }
+        })
+        const transportSpy = jest.spyOn(priest, "transport").mockImplementation(async (map: MapName, spawn = 0) => {
+            const targetSpawn = Game.G.maps[map].spawns[spawn]
+            priest.map = map
+            priest.in = map
+            priest.x = targetSpawn[0]
+            priest.y = targetSpawn[1]
+        })
+        const enterSpy = jest.spyOn(priest, "enter").mockImplementation(async (map: MapName, instance?: string) => {
+            const targetSpawn = Game.G.maps[map].spawns[0]
+            priest.map = map
+            priest.in = instance ?? map
+            priest.x = targetSpawn[0]
+            priest.y = targetSpawn[1]
+        })
+
+        try {
+            priest.ready = true
+            priest.rip = false
+            priest.items = []
+            priest.map = "crypt"
+            priest.in = "crypt_instance_a"
+            priest.x = cryptSpawn[0]
+            priest.y = cryptSpawn[1]
+
+            await priest.smartMove(
+                { map: "crypt", in: "crypt_instance_b", x: cryptSpawn[0], y: cryptSpawn[1] },
+                { getWithin: 50 },
+            )
+            expect(transportSpy).toHaveBeenCalledWith("cave", expect.any(Number))
+            expect(enterSpy).toHaveBeenCalledWith("crypt", "crypt_instance_b")
+            expect(priest.map).toBe("crypt")
+            expect(priest.in).toBe("crypt_instance_b")
+        } finally {
+            moveSpy.mockRestore()
+            transportSpy.mockRestore()
+            enterSpy.mockRestore()
+            priest.map = locationBackup.map
+            priest.in = locationBackup.in
+            priest.x = locationBackup.x
+            priest.y = locationBackup.y
+            priest.items = itemsBackup
+            priest.rip = ripBackup
+            priest.ready = readyBackup
+            priest.smartMoving = smartMovingBackup
+        }
+    })
+
+    test("avoids key-locked dungeon doors when character has no matching key or target instance", async () => {
+        const locationBackup = { map: priest.map, in: priest.in, x: priest.x, y: priest.y }
+        const itemsBackup = priest.items
+        const ripBackup = priest.rip
+        const readyBackup = priest.ready
+        const smartMovingBackup = priest.smartMoving
+
+        const moveSpy = jest.spyOn(priest, "move").mockImplementation(async (x: number, y: number) => {
+            priest.x = x
+            priest.y = y
+            return { map: priest.map, x, y }
+        })
+        const transportSpy = jest.spyOn(priest, "transport").mockImplementation(async (map: MapName, spawn = 0) => {
+            const targetSpawn = Game.G.maps[map].spawns[spawn]
+            priest.map = map
+            priest.in = map
+            priest.x = targetSpawn[0]
+            priest.y = targetSpawn[1]
+        })
+        const enterSpy = jest.spyOn(priest, "enter").mockImplementation(async (map: MapName, instance?: string) => {
+            const targetSpawn = Game.G.maps[map].spawns[0]
+            priest.map = map
+            priest.in = instance ?? map
+            priest.x = targetSpawn[0]
+            priest.y = targetSpawn[1]
+        })
+
+        try {
+            priest.ready = true
+            priest.rip = false
+            priest.map = "cave"
+            priest.in = "cave"
+            priest.x = Game.G.maps.cave.spawns[2][0]
+            priest.y = Game.G.maps.cave.spawns[2][1]
+            priest.items = []
+
+            // Fails during pathfinding without moving when no cryptkey or instance ID is available
+            await expect(priest.smartMove("crypt")).rejects.toThrow("We did not find a path")
+            expect(moveSpy).not.toHaveBeenCalled()
+            expect(enterSpy).not.toHaveBeenCalled()
+
+            // Succeeds when holding the required dungeon key
+            priest.items = [{ name: "cryptkey", q: 1 }]
+            await priest.smartMove("crypt")
+            expect(enterSpy).toHaveBeenCalledWith("crypt", undefined)
+            expect(priest.map).toBe("crypt")
+        } finally {
+            moveSpy.mockRestore()
+            transportSpy.mockRestore()
+            enterSpy.mockRestore()
+            priest.map = locationBackup.map
+            priest.in = locationBackup.in
+            priest.x = locationBackup.x
+            priest.y = locationBackup.y
+            priest.items = itemsBackup
+            priest.rip = ripBackup
+            priest.ready = readyBackup
+            priest.smartMoving = smartMovingBackup
+        }
+    })
 })

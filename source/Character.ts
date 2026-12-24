@@ -5230,6 +5230,31 @@ export class Character extends Observer implements CharacterData {
         this.socket.emit("booster", { action: "shift", num: booster, to: to })
     }
 
+    protected getOwnedKeyItems(targetMap?: MapName, hasTargetInstance = false): ItemName[] {
+        const keys = new Set<ItemName>()
+        if (this.items) {
+            for (const item of this.items) {
+                if (!item) continue
+                const itemType = this.G.items[item.name]?.type
+                if (itemType === "dungeon_key" || itemType === "bank_key") {
+                    keys.add(item.name)
+                }
+            }
+        }
+        // Existing dungeon instances can be re-entered by instance ID without holding a key
+        if (hasTargetInstance && targetMap) {
+            for (const map of Object.values(this.G.maps)) {
+                if (!map?.doors) continue
+                for (const door of map.doors) {
+                    if (door[4] === targetMap && door[7] === "key" && door[8]) {
+                        keys.add(door[8] as ItemName)
+                    }
+                }
+            }
+        }
+        return Array.from(keys)
+    }
+
     protected lastSmartMove: number = Date.now()
     public smartMoving: IPosition & { map: MapName } = undefined
     /**
@@ -5259,7 +5284,7 @@ export class Character extends Observer implements CharacterData {
                 await this.join(to as MonsterName | MapName)
                 return { map: this.map, x: this.x, y: this.y }
             } catch (e) {
-                if (options.showConsole) console.log(e)
+                if (options?.showConsole) console.log(e)
             }
         }
 
@@ -5278,10 +5303,19 @@ export class Character extends Observer implements CharacterData {
             return this.smartMove(to, options)
         }
 
-        if (options == undefined) options = {}
+        options = { ...options, costs: { ...options?.costs } }
         if (options.speed == undefined) options.speed = this.speed
-        if (options.costs == undefined) options.costs = {}
         if (options.costs.blink == undefined) options.costs.blink = this.speed * 3.2 + 250 // We can't attack for 3.2 seconds after a blink, + it uses a lot of mana
+
+        const buildPathOptions = (target?: IPosition & { map: MapName }): SmartMoveOptions => {
+            const toInstance = options.toInstance ?? target?.in
+            return {
+                ...options,
+                fromInstance: options.fromInstance ?? this.in,
+                toInstance,
+                keys: options.keys ?? this.getOwnedKeyItems(target?.map, Boolean(toInstance)),
+            }
+        }
 
         if (!Pathfinder.canStand(this)) {
             // If we can't stand where we are, try to move to nearby a walkable tile, or warp to town if there isn't one
@@ -5310,15 +5344,12 @@ export class Character extends Observer implements CharacterData {
                     let closestDistance: number = Number.MAX_VALUE
                     for (const location of locations) {
                         try {
-                            const potentialPath = await Pathfinder.getPath(
-                                this,
-                                location as IPosition & { map: MapName },
-                                options,
-                            )
+                            const target = location as IPosition & { map: MapName }
+                            const potentialPath = Pathfinder.getPath(this, target, buildPathOptions(target))
                             const distance = Pathfinder.computePathCost(potentialPath)
                             if (distance < closestDistance) {
                                 path = potentialPath
-                                fixedTo = location as IPosition & { map: MapName }
+                                fixedTo = target
                                 closestDistance = distance
                             }
                         } catch (e) {
@@ -5340,15 +5371,12 @@ export class Character extends Observer implements CharacterData {
                     let closestDistance: number = Number.MAX_VALUE
                     for (const location of locations) {
                         try {
-                            const potentialPath = await Pathfinder.getPath(
-                                this,
-                                location as IPosition & { map: MapName },
-                                options,
-                            )
+                            const target = location as IPosition & { map: MapName }
+                            const potentialPath = Pathfinder.getPath(this, target, buildPathOptions(target))
                             const distance = Pathfinder.computePathCost(potentialPath)
                             if (distance < closestDistance) {
                                 path = potentialPath
-                                fixedTo = location as IPosition & { map: MapName }
+                                fixedTo = target
                                 closestDistance = distance
                             }
                         } catch (e) {
@@ -5383,15 +5411,12 @@ export class Character extends Observer implements CharacterData {
                     let closestDistance: number = Number.MAX_VALUE
                     for (const location of locations) {
                         try {
-                            const potentialPath = await Pathfinder.getPath(
-                                this,
-                                location as IPosition & { map: MapName },
-                                options,
-                            )
+                            const target = location as IPosition & { map: MapName }
+                            const potentialPath = Pathfinder.getPath(this, target, buildPathOptions(target))
                             const distance = Pathfinder.computePathCost(potentialPath)
                             if (distance < closestDistance) {
                                 path = potentialPath
-                                fixedTo = location as IPosition & { map: MapName }
+                                fixedTo = target
                                 closestDistance = distance
                             }
                         } catch (e) {
@@ -5419,19 +5444,13 @@ export class Character extends Observer implements CharacterData {
             if (!fixedTo) throw new Error(`Could not find a suitable destination for '${to}'`)
         } else if (to.x !== undefined && to.y !== undefined) {
             fixedTo = { in: to.in, map: to.map || this.map, x: to.x, y: to.y }
-
-            // Check if we're on the same map, but in a different instance
-            if (to.in && this.map === to.map && this.in !== to.in) {
-                // Leave our current instance
-                await this.smartMove("main", {
-                    stopIfTrue: async () => {
-                        return this.map !== to.map
-                    },
-                })
-            }
         } else {
             if (options?.showConsole) console.debug(to)
             throw new Error("'to' is unsuitable for smartMove. We need a 'map', an 'x', and a 'y'.")
+        }
+
+        if (options.toInstance && !fixedTo.in) {
+            fixedTo.in = options.toInstance
         }
 
         // Check if we're already close enough
@@ -5445,7 +5464,7 @@ export class Character extends Observer implements CharacterData {
         // If we don't have the path yet, get it
         this.smartMoving = fixedTo
         try {
-            if (!path) path = Pathfinder.getPath(this, fixedTo, options)
+            if (!path) path = Pathfinder.getPath(this, fixedTo, buildPathOptions(fixedTo))
         } catch (e) {
             this.smartMoving = undefined
             throw e
@@ -5480,8 +5499,8 @@ export class Character extends Observer implements CharacterData {
             if (
                 options?.getWithin >=
                 Tools.distance(
-                    { map: this.map, x: this.x, y: this.y },
-                    { map: fixedTo.map, x: fixedTo.x, y: fixedTo.y },
+                    { in: this.in, map: this.map, x: this.x, y: this.y },
+                    { in: fixedTo.in, map: fixedTo.map, x: fixedTo.x, y: fixedTo.y },
                 )
             ) {
                 break // We're already close enough!
@@ -5503,7 +5522,12 @@ export class Character extends Observer implements CharacterData {
             let currentMove = path[i]
 
             // Check if we can walk to a spot close to the goal if that's OK
-            if (currentMove.method == "move" && this.map == fixedTo.map && options?.getWithin > 0) {
+            if (
+                currentMove.method == "move" &&
+                this.map == fixedTo.map &&
+                (!fixedTo.in || this.in === fixedTo.in) &&
+                options?.getWithin > 0
+            ) {
                 const angle = Math.atan2(this.y - fixedTo.y, this.x - fixedTo.x)
                 const potentialMove: PathNode = {
                     map: this.map,
@@ -5531,10 +5555,12 @@ export class Character extends Observer implements CharacterData {
                 }
             }
 
-            // Blink check -- blink to the furthest node we can on the same map
+            // Blink check -- blink to the furthest node we can on the same map without skipping an instance enter
             if (options.useBlink && this.canUse("blink")) {
                 let blinked = false
-                for (let j = path.length - 1; j > i; j--) {
+                const enterIndex = path.findIndex((node, idx) => idx > i && node.method === "enter")
+                const maxBlinkIndex = enterIndex === -1 ? path.length - 1 : enterIndex - 1
+                for (let j = maxBlinkIndex; j > i; j--) {
                     const potentialMove = path[j]
                     if (potentialMove.map !== this.map) continue
                     if (Tools.squaredDistance(currentMove, potentialMove) < options.costs.blink * options.costs.blink)
@@ -5645,7 +5671,10 @@ export class Character extends Observer implements CharacterData {
                     // Walk a path to spawn in case we get interrupted during the warp
                     let spawnPath: PathNode[]
                     try {
-                        spawnPath = Pathfinder.getPath(this, currentMove, { avoidTownWarps: true })
+                        spawnPath = Pathfinder.getPath(this, currentMove, {
+                            avoidTownWarps: true,
+                            fromInstance: this.in,
+                        })
                     } catch {
                         if (options?.showConsole) {
                             console.error(
@@ -5712,7 +5741,7 @@ export class Character extends Observer implements CharacterData {
                 await this.requestPlayerData()?.catch((e) => {
                     if (options?.showConsole) console.error(e)
                 })
-                path = Pathfinder.getPath(this, fixedTo, options)
+                path = Pathfinder.getPath(this, fixedTo, buildPathOptions(fixedTo))
                 i = -1
                 await new Promise((resolve) => setTimeout(resolve, this.timeout))
             }
