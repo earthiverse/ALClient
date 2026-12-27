@@ -28,6 +28,8 @@ import { Ranger } from "./Ranger.js"
 export * from "./Ranger.js"
 import { Rogue } from "./Rogue.js"
 export * from "./Rogue.js"
+import { SocketDisconnectedError, SocketTimeoutError } from "./SocketRequest.js"
+export * from "./SocketRequest.js"
 import { Tools } from "./Tools.js"
 export * from "./Tools.js"
 import { TradeItem } from "./TradeItem.js"
@@ -83,6 +85,8 @@ export default {
     RespawnModel,
     Rogue,
     ServerModel,
+    SocketDisconnectedError,
+    SocketTimeoutError,
     Tools,
     TradeItem,
     Warrior,
