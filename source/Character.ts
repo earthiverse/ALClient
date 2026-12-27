@@ -54,8 +54,6 @@ import type {
     ItemDataTrade,
     PlayerData,
     FriendData,
-    PMData,
-    ChatLogData,
     GameResponseDataUpgradeChance,
     HitData,
     QInfo,
@@ -80,7 +78,7 @@ import type { Mage } from "./Mage.js"
 import { Observer } from "./Observer.js"
 import type { Player } from "./Player.js"
 import { Pathfinder } from "./Pathfinder.js"
-import { SocketDisconnectedError } from "./SocketRequest.js"
+import { SocketDisconnectedError, SocketTimeoutError } from "./SocketRequest.js"
 import { Tools } from "./Tools.js"
 import { AchievementModel } from "./database/achievements/achievements.model.js"
 import { BankModel } from "./database/banks/banks.model.js"
@@ -947,33 +945,22 @@ export class Character extends Observer implements CharacterData {
     public async acceptFriendRequest(id: string): Promise<FriendData> {
         if (!this.ready) throw new Error("We aren't ready yet [acceptFriendRequest].")
 
-        const friended = new Promise<FriendData>((resolve, reject) => {
-            const successCheck = (data: FriendData) => {
-                if (data.event == "new") {
-                    this.socket.off("friend", successCheck)
-                    this.socket.off("game_response", failCheck)
-                    resolve(data)
-                }
-            }
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "string") {
+        return this.waitForSocketEvents<FriendData>({
+            label: "acceptFriendRequest",
+            events: {
+                friend: (data, { resolve }) => {
+                    if (data.event == "new") resolve(data)
+                },
+                game_response: (data, { reject }) => {
                     if (data == "friend_expired") {
-                        this.socket.off("friend", successCheck)
-                        this.socket.off("game_response", failCheck)
                         reject(new Error("Friend request expired."))
                     }
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("friend", successCheck)
-                this.socket.off("game_response", failCheck)
-                reject(new Error(`acceptFriendRequest timeout(${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("friend", successCheck)
-            this.socket.on("game_response", failCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("friend", { event: "accept", name: id })
+            },
         })
-        this.socket.emit("friend", { event: "accept", name: id })
-        return friended
     }
 
     /**
@@ -983,23 +970,19 @@ export class Character extends Observer implements CharacterData {
     public async acceptMagiport(name: string): Promise<IPosition> {
         if (!this.ready) throw new Error("We aren't ready yet [acceptMagiport].")
 
-        const acceptedMagiport = new Promise<IPosition>((resolve, reject) => {
-            const magiportCheck = (data: NewMapData) => {
-                if (data.effect == "magiport") {
-                    this.socket.off("new_map", magiportCheck)
-                    resolve({ map: data.name, x: data.x, y: data.y })
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("new_map", magiportCheck)
-                reject(new Error(`acceptMagiport timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("new_map", magiportCheck)
+        return this.waitForSocketEvents<IPosition>({
+            label: "acceptMagiport",
+            events: {
+                new_map: (data, { resolve }) => {
+                    if (data.effect == "magiport") {
+                        resolve({ map: data.name, x: data.x, y: data.y })
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("magiport", { name: name })
+            },
         })
-
-        this.socket.emit("magiport", { name: name })
-        return acceptedMagiport
     }
 
     /**
@@ -1009,72 +992,52 @@ export class Character extends Observer implements CharacterData {
     public async acceptPartyInvite(id: string): Promise<PartyData> {
         if (!this.ready) throw new Error("We aren't ready yet [acceptPartyInvite].")
 
-        const acceptedInvite = new Promise<PartyData>((resolve, reject) => {
-            const partyCheck = (data: PartyData) => {
-                if (data.list && data.list.includes(this.id) && data.list.includes(id)) {
-                    this.socket.off("party_update", partyCheck)
-                    this.socket.off("game_log", unableCheck)
-                    resolve(data)
-                }
-            }
-
-            const unableCheck = (data: GameLogData) => {
-                if (data == "Invitation expired") {
-                    this.socket.off("party_update", partyCheck)
-                    this.socket.off("game_log", unableCheck)
-                    reject(new Error(data))
-                } else if (typeof data == "string" && /^.+? is not found$/.test(data)) {
-                    this.socket.off("party_update", partyCheck)
-                    this.socket.off("game_log", unableCheck)
-                    reject(new Error(data))
-                } else if (data == "Already partying") {
-                    if (this.partyData.list.includes(this.id) && this.partyData.list.includes(id)) {
-                        // NOTE: We resolve the promise even if we have already accepted it if we're in the correct party.
-                        this.socket.off("party_update", partyCheck)
-                        this.socket.off("game_log", unableCheck)
-                        resolve(this.partyData)
-                    } else {
-                        this.socket.off("party_update", partyCheck)
-                        this.socket.off("game_log", unableCheck)
-                        reject(new Error(data))
+        return this.waitForSocketEvents<PartyData>({
+            label: "acceptPartyInvite",
+            events: {
+                party_update: (data, { resolve }) => {
+                    if (data.list && data.list.includes(this.id) && data.list.includes(id)) {
+                        resolve(data)
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("party_update", partyCheck)
-                this.socket.off("game_log", unableCheck)
-                reject(new Error(`acceptPartyInvite timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("party_update", partyCheck)
-            this.socket.on("game_log", unableCheck)
+                },
+                game_log: (data, { resolve, reject }) => {
+                    if (data == "Invitation expired") {
+                        reject(new Error(data))
+                    } else if (typeof data == "string" && /^.+? is not found$/.test(data)) {
+                        reject(new Error(data))
+                    } else if (data == "Already partying") {
+                        if (this.partyData.list.includes(this.id) && this.partyData.list.includes(id)) {
+                            // NOTE: We resolve the promise even if we have already accepted it if we're in the correct party.
+                            resolve(this.partyData)
+                        } else {
+                            reject(new Error(data))
+                        }
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("party", { event: "accept", name: id })
+            },
         })
-
-        this.socket.emit("party", { event: "accept", name: id })
-        return acceptedInvite
     }
 
     // TODO: Add failure checks
     public async acceptPartyRequest(id: string): Promise<PartyData> {
         if (!this.ready) throw new Error("We aren't ready yet [acceptPartyRequest].")
 
-        const acceptedRequest = new Promise<PartyData>((resolve, reject) => {
-            const partyCheck = (data: PartyData) => {
-                if (data.list && data.list.includes(this.id) && data.list.includes(id)) {
-                    this.socket.off("party_update", partyCheck)
-                    resolve(data)
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("party_update", partyCheck)
-                reject(new Error(`acceptPartyRequest timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("party_update", partyCheck)
+        return this.waitForSocketEvents<PartyData>({
+            label: "acceptPartyRequest",
+            events: {
+                party_update: (data, { resolve }) => {
+                    if (data.list && data.list.includes(this.id) && data.list.includes(id)) {
+                        resolve(data)
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("party", { event: "raccept", name: id })
+            },
         })
-
-        this.socket.emit("party", { event: "raccept", name: id })
-        return acceptedRequest
     }
 
     /**
@@ -2859,24 +2822,18 @@ export class Character extends Observer implements CharacterData {
         if (distance > Constants.DOOR_REACH_DISTANCE_SQUARED)
             throw new Error(`We are too far (${Math.sqrt(distance)}) from the door to ${map}.`)
 
-        const enterComplete = new Promise<void>((resolve, reject) => {
-            const enterCheck = (data: NewMapData) => {
-                this.socket.off("new_map", enterCheck)
-                this.socket.off("game_response", failCheck)
-                if (data.name == map) resolve()
-                else reject(new Error(`We are now in ${data.name}, but we should be in ${map}`))
-            }
-
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
+        return this.waitForSocketEvents<void>({
+            label: "enter",
+            events: {
+                new_map: (data, { resolve, reject }) => {
+                    if (data.name == map) resolve()
+                    else reject(new Error(`We are now in ${data.name}, but we should be in ${map}`))
+                },
+                game_response: (data, { reject }) => {
+                    if (typeof data !== "object") return
                     if (data.response == "transport_cant_item") {
-                        this.socket.off("new_map", enterCheck)
-                        this.socket.off("game_response", failCheck)
                         reject(new Error(`We don't have the required item to enter ${map}.`))
                     } else if (data.response == "transport_cant_invalid") {
-                        this.socket.off("new_map", enterCheck)
-                        this.socket.off("game_response", failCheck)
-
                         if (Database.connection) {
                             // The instance expired,
                             // remove the instance and all entities in it
@@ -2900,19 +2857,12 @@ export class Character extends Observer implements CharacterData {
 
                         reject(new Error(`The instance '${instance}' for ${map} is no longer valid .`))
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("new_map", enterCheck)
-                this.socket.off("game_response", failCheck)
-                reject(new Error(`enter timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("new_map", enterCheck)
-            this.socket.on("game_response", failCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("enter", { name: instance, place: map })
+            },
         })
-        this.socket.emit("enter", { name: instance, place: map })
-        return enterComplete
     }
 
     /**
@@ -3063,22 +3013,17 @@ export class Character extends Observer implements CharacterData {
         }
         if (!close) throw new Error("We are too far away from the Monster Hunter NPC.")
 
-        const questFinished = new Promise<void>((resolve, reject) => {
-            const successCheck = (data: CharacterData) => {
-                if (!data.s || data.s.monsterhunt == undefined) {
-                    this.socket.off("player", successCheck)
-                    resolve()
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("player", successCheck)
-                reject(new Error(`finishMonsterHuntQuest timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("player", successCheck)
+        return this.waitForSocketEvents<void>({
+            label: "finishMonsterHuntQuest",
+            events: {
+                player: (data, { resolve }) => {
+                    if (!data.s || data.s.monsterhunt == undefined) resolve()
+                },
+            },
+            emit: () => {
+                this.socket.emit("monsterhunt")
+            },
         })
-        this.socket.emit("monsterhunt")
-        return questFinished
     }
 
     /**
@@ -3543,40 +3488,30 @@ export class Character extends Observer implements CharacterData {
             await this.finishMonsterHuntQuest()
         }
 
-        const questGot = new Promise<void>((resolve, reject) => {
-            const failCheck = (data: GameResponseData) => {
-                if (data == "ecu_get_closer") {
-                    this.socket.off("game_response", failCheck)
-                    this.socket.off("player", successCheck)
-                    reject(new Error("Too far away from Monster Hunt NPC."))
-                } else if (data == "monsterhunt_merchant") {
-                    this.socket.off("game_response", failCheck)
-                    this.socket.off("player", successCheck)
-                    reject(new Error("Merchants can't do Monster Hunts."))
-                }
-            }
-            const successCheck = (data: CharacterData) => {
-                if (!data.hitchhikers) return
-                for (const hitchhiker of data.hitchhikers) {
-                    if (hitchhiker[0] == "game_response" && hitchhiker[1] == "monsterhunt_started") {
-                        this.socket.off("game_response", failCheck)
-                        this.socket.off("player", successCheck)
-                        resolve()
-                        return
+        return this.waitForSocketEvents<void>({
+            label: "getMonsterHuntQuest",
+            events: {
+                game_response: (data, { reject }) => {
+                    if (data == "ecu_get_closer") {
+                        reject(new Error("Too far away from Monster Hunt NPC."))
+                    } else if (data == "monsterhunt_merchant") {
+                        reject(new Error("Merchants can't do Monster Hunts."))
                     }
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("game_response", failCheck)
-                this.socket.off("player", successCheck)
-                reject(new Error(`getMonsterHuntQuest timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", failCheck)
-            this.socket.on("player", successCheck)
+                },
+                player: (data, { resolve }) => {
+                    if (!data.hitchhikers) return
+                    for (const hitchhiker of data.hitchhikers) {
+                        if (hitchhiker[0] == "game_response" && hitchhiker[1] == "monsterhunt_started") {
+                            resolve()
+                            return
+                        }
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("monsterhunt")
+            },
         })
-
-        this.socket.emit("monsterhunt")
-        return questGot
     }
 
     public getPlayer(filters: GetPlayerFilters = {}): Player | undefined {
@@ -3769,19 +3704,17 @@ export class Character extends Observer implements CharacterData {
      */
     public async getServerPlayers(): Promise<PlayersData> {
         if (!this.ready) throw new Error("We aren't ready yet [getServerPlayers].")
-        const playersData = new Promise<PlayersData>((resolve, reject) => {
-            const dataCheck = (data: PlayersData) => {
-                resolve(data)
-            }
-
-            setTimeout(() => {
-                this.socket.off("players", dataCheck)
-                reject(new Error(`getServerPlayers timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.once("players", dataCheck)
+        return this.waitForSocketEvents<PlayersData>({
+            label: "getServerPlayers",
+            events: {
+                players: (data, { resolve }) => {
+                    resolve(data)
+                },
+            },
+            emit: () => {
+                this.socket.emit("players")
+            },
         })
-        this.socket.emit("players")
-        return playersData
     }
 
     public async getPontyItems(): Promise<ItemDataTrade[]> {
@@ -3926,21 +3859,17 @@ export class Character extends Observer implements CharacterData {
         if (!this.ready) throw new Error("We aren't ready yet [getTrackerData].")
         if (!this.hasItem(["tracker", "supercomputer"])) throw new Error("We need a tracker to obtain tracker data.")
 
-        const gotTrackerData = new Promise<TrackerData>((resolve, reject) => {
-            const gotCheck = (data: TrackerData) => {
-                this.socket.off("tracker", gotCheck)
-                resolve(data)
-            }
-
-            setTimeout(() => {
-                this.socket.off("tracker", gotCheck)
-                reject(new Error(`getTrackerData timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.once("tracker", gotCheck)
+        return this.waitForSocketEvents<TrackerData>({
+            label: "getTrackerData",
+            events: {
+                tracker: (data, { resolve }) => {
+                    resolve(data)
+                },
+            },
+            emit: () => {
+                this.socket.emit("tracker")
+            },
         })
-
-        this.socket.emit("tracker")
-        return gotTrackerData
     }
 
     public async getTradeHistory(): Promise<TradeHistoryData> {
@@ -3970,28 +3899,17 @@ export class Character extends Observer implements CharacterData {
         if (!this.ready) throw new Error("We aren't ready yet [harakiri].")
         if (this.rip) return // Already dead
 
-        const dead = new Promise<void>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("player", checkRip)
-                clearTimeout(timeout)
-            }
-
-            const checkRip = (data: CharacterData) => {
-                if (!data.rip) return
-                cleanup()
-                resolve()
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`harakiri timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("player", checkRip)
+        return this.waitForSocketEvents<void>({
+            label: "harakiri",
+            events: {
+                player: (data, { resolve }) => {
+                    if (data.rip) resolve()
+                },
+            },
+            emit: () => {
+                this.socket.emit("harakiri")
+            },
         })
-
-        this.socket.emit("harakiri")
-        return dead
     }
 
     // NOTE: UNTESTED
@@ -4134,38 +4052,24 @@ export class Character extends Observer implements CharacterData {
         const requestId = Tools.randomString(30)
         const timeoutMs = options?.timeoutMs ?? Constants.TIMEOUT
 
-        return new Promise<KnockInteractionGRDataObject>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("game_response", responseCheck)
-                this.socket.off("disconnect", disconnectCheck)
-                clearTimeout(timeout)
-            }
+        return this.waitForSocketEvents<KnockInteractionGRDataObject>({
+            label: "knock",
+            timeoutMs,
+            events: {
+                game_response: (data, { resolve, reject }) => {
+                    if (typeof data !== "object") return
+                    if ((data as any).place !== "interaction" || (data as any).request_id !== requestId) return
 
-            const responseCheck = (data: GameResponseData) => {
-                if (typeof data !== "object") return
-                if ((data as any).place !== "interaction" || (data as any).request_id !== requestId) return
-
-                cleanup()
-                if ((data as any).failed) {
-                    reject(new Error(`'knock' failed (${(data as any).reason ?? "failed"}).`))
-                } else {
-                    resolve(data as KnockInteractionGRDataObject)
-                }
-            }
-
-            const disconnectCheck = () => {
-                cleanup()
-                reject(new Error("'knock' failed (disconnected)."))
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`'knock' timed out (${timeoutMs}ms)`))
-            }, timeoutMs)
-
-            this.socket.on("game_response", responseCheck)
-            this.socket.on("disconnect", disconnectCheck)
-            this.socket.emit("interaction", { door, request_id: requestId, type: "knock" })
+                    if ((data as any).failed) {
+                        reject(new Error(`'knock' failed (${(data as any).reason ?? "failed"}).`))
+                    } else {
+                        resolve(data as KnockInteractionGRDataObject)
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("interaction", { door, request_id: requestId, type: "knock" })
+            },
         })
     }
 
@@ -4183,22 +4087,20 @@ export class Character extends Observer implements CharacterData {
         if (this.partyData.list.indexOf(this.id) > this.partyData.list.indexOf(toKick))
             throw new Error(`We can't kick ${toKick}, they're higher on the party list.`)
 
-        const kicked = new Promise<void>((resolve, reject) => {
-            const kickedCheck = (data: PartyData) => {
-                if (!data.list || !data.list.includes(toKick)) {
-                    // They're no longer in our party list
-                    this.socket.off("party_update", kickedCheck)
-                    resolve()
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("party_update", kickedCheck)
-                reject(new Error(`kickPartyMember timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("party_update", kickedCheck)
+        return this.waitForSocketEvents<void>({
+            label: "kickPartyMember",
+            events: {
+                party_update: (data, { resolve }) => {
+                    if (!data.list || !data.list.includes(toKick)) {
+                        // They're no longer in our party list
+                        resolve()
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("party", { event: "kick", name: toKick })
+            },
         })
-        this.socket.emit("party", { event: "kick", name: toKick })
-        return kicked
     }
 
     // NOTE: UNTESTED
@@ -4218,40 +4120,26 @@ export class Character extends Observer implements CharacterData {
      */
     public async leaveMap(): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [leaveMap].")
-        const leaveComplete = new Promise<void>((resolve, reject) => {
-            const leaveCheck = (data: NewMapData) => {
-                if (data.name == "main") {
-                    this.socket.off("new_map", leaveCheck)
-                    this.socket.off("game_response", failCheck)
-                    resolve()
-                } else {
-                    this.socket.off("new_map", leaveCheck)
-                    this.socket.off("game_response", failCheck)
-                    reject(new Error(`We are now in ${data.name}, but we should be in main`))
-                }
-            }
-
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "string") {
+        return this.waitForSocketEvents<void>({
+            label: "leaveMap",
+            events: {
+                new_map: (data, { resolve, reject }) => {
+                    if (data.name == "main") {
+                        resolve()
+                    } else {
+                        reject(new Error(`We are now in ${data.name}, but we should be in main`))
+                    }
+                },
+                game_response: (data, { reject }) => {
                     if (data == "cant_escape") {
-                        this.socket.off("new_map", leaveCheck)
-                        this.socket.off("game_response", failCheck)
                         reject(new Error(`Can't escape from current map ${this.map}`))
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("new_map", leaveCheck)
-                this.socket.off("game_response", failCheck)
-                reject(new Error(`leaveMap timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.once("new_map", leaveCheck)
-            this.socket.on("game_response", failCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("leave")
+            },
         })
-
-        this.socket.emit("leave")
-        return leaveComplete
     }
 
     // TODO: Add checks and promises
@@ -4551,76 +4439,54 @@ export class Character extends Observer implements CharacterData {
 
     public async regenHP(): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [regenHP].")
-        const regenReceived = new Promise<void>((resolve, reject) => {
-            const regenCheck = (data: EvalData) => {
-                if (typeof data === "string") return
-                if (data.code && data.code.includes("pot_timeout")) {
-                    this.socket.off("eval", regenCheck)
-                    this.socket.off("game_response", failCheck)
-                    resolve()
-                }
-            }
-
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data !== "object" || data.response !== "not_ready" || data.place !== "use") return
-                const ms = data.ms
-                if (ms) {
-                    const next = new Date(Date.now() + ms)
-                    this.setNextSkill("regen_hp", next)
-                    this.setNextSkill("regen_mp", next)
-                }
-                reject(new Error(`regenHP is on cooldown (${ms}ms)`))
-            }
-
-            setTimeout(() => {
-                this.socket.off("eval", regenCheck)
-                this.socket.off("game_response", failCheck)
-                reject(new Error(`regenHP timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("eval", regenCheck)
-            this.socket.on("game_response", failCheck)
+        return this.waitForSocketEvents<void>({
+            label: "regenHP",
+            events: {
+                eval: (data, { resolve }) => {
+                    if (typeof data === "string") return
+                    if (data.code && data.code.includes("pot_timeout")) resolve()
+                },
+                game_response: (data, { reject }) => {
+                    if (typeof data !== "object" || data.response !== "not_ready" || data.place !== "use") return
+                    const ms = data.ms
+                    if (ms) {
+                        const next = new Date(Date.now() + ms)
+                        this.setNextSkill("regen_hp", next)
+                        this.setNextSkill("regen_mp", next)
+                    }
+                    reject(new Error(`regenHP is on cooldown (${ms}ms)`))
+                },
+            },
+            emit: () => {
+                this.socket.emit("use", { item: "hp" })
+            },
         })
-
-        this.socket.emit("use", { item: "hp" })
-        return regenReceived
     }
 
     public async regenMP(): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [regenMP].")
-        const regenReceived = new Promise<void>((resolve, reject) => {
-            const regenCheck = (data: EvalData) => {
-                if (typeof data === "string") return
-                if (data.code && data.code.includes("pot_timeout")) {
-                    this.socket.off("eval", regenCheck)
-                    this.socket.off("game_response", failCheck)
-                    resolve()
-                }
-            }
-
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data !== "object" || data.response !== "not_ready" || data.place !== "use") return
-                const ms = data.ms
-                if (ms) {
-                    const next = new Date(Date.now() + ms)
-                    this.setNextSkill("regen_hp", next)
-                    this.setNextSkill("regen_mp", next)
-                }
-                reject(new Error(`regenMp is on cooldown (${ms}ms)`))
-            }
-
-            setTimeout(() => {
-                this.socket.off("eval", regenCheck)
-                this.socket.off("game_response", failCheck)
-                reject(new Error(`regenMP timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("eval", regenCheck)
-            this.socket.on("game_response", failCheck)
+        return this.waitForSocketEvents<void>({
+            label: "regenMP",
+            events: {
+                eval: (data, { resolve }) => {
+                    if (typeof data === "string") return
+                    if (data.code && data.code.includes("pot_timeout")) resolve()
+                },
+                game_response: (data, { reject }) => {
+                    if (typeof data !== "object" || data.response !== "not_ready" || data.place !== "use") return
+                    const ms = data.ms
+                    if (ms) {
+                        const next = new Date(Date.now() + ms)
+                        this.setNextSkill("regen_hp", next)
+                        this.setNextSkill("regen_mp", next)
+                    }
+                    reject(new Error(`regenMp is on cooldown (${ms}ms)`))
+                },
+            },
+            emit: () => {
+                this.socket.emit("use", { item: "mp" })
+            },
         })
-
-        this.socket.emit("use", { item: "mp" })
-        return regenReceived
     }
 
     /**
@@ -4632,31 +4498,22 @@ export class Character extends Observer implements CharacterData {
      */
     public async respawn(safe?: boolean): Promise<IPosition> {
         if (!this.ready) throw new Error("We aren't ready yet [respawn].")
-        const respawned = new Promise<IPosition>((resolve, reject) => {
-            const respawnCheck = (data: NewMapData) => {
-                if (data.effect == 1) {
-                    this.socket.off("new_map", respawnCheck)
-                    this.socket.off("game_log", failCheck)
-                    resolve({ map: data.name, x: data.x, y: data.y })
-                }
-            }
-            const failCheck = (data: GameLogData) => {
-                if (data == "Can't respawn yet.") {
-                    this.socket.off("new_map", respawnCheck)
-                    this.socket.off("game_log", failCheck)
-                    reject(new Error(data))
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("new_map", respawnCheck)
-                this.socket.off("game_log", failCheck)
-                reject(new Error(`respawn timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("new_map", respawnCheck)
-            this.socket.on("game_log", failCheck)
+        return this.waitForSocketEvents<IPosition>({
+            label: "respawn",
+            events: {
+                new_map: (data, { resolve }) => {
+                    if (data.effect == 1) {
+                        resolve({ map: data.name, x: data.x, y: data.y })
+                    }
+                },
+                game_log: (data, { reject }) => {
+                    if (data == "Can't respawn yet.") reject(new Error(data))
+                },
+            },
+            emit: () => {
+                this.socket.emit("respawn", { safe: safe })
+            },
         })
-        this.socket.emit("respawn", { safe: safe })
-        return respawned
     }
 
     public async scare(): Promise<string[]> {
@@ -4784,28 +4641,33 @@ export class Character extends Observer implements CharacterData {
     public async sendPM(to: string, message: string): Promise<boolean> {
         if (!this.ready) throw new Error("We aren't ready yet [sendPM].")
 
-        const sent = new Promise<boolean>((resolve, reject) => {
-            let isReceived = false
-            const sentCheck = (data: PMData) => {
-                if (data.message == message && data.owner == this.id && data.to == to) {
-                    // We still may receive a failed response after this, don't resolve yet
-                    isReceived = true
-                }
-                if (data.message == "(FAILED)" && data.owner == this.id && data.to == to) {
-                    this.socket.off("pm", sentCheck)
-                    return reject(new Error(`Failed sending a PM to ${to}.`))
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("pm", sentCheck)
-                return isReceived ? resolve(true) : reject(new Error("send timeout (5000ms)"))
-            }, 5000)
+        let isReceived = false
+        try {
+            await this.waitForSocketEvents<never>({
+                label: "sendPM",
+                timeoutMs: 5000,
+                events: {
+                    pm: (data, { reject }) => {
+                        if (data.message == message && data.owner == this.id && data.to == to) {
+                            // We still may receive a failed response after this, don't resolve yet
+                            isReceived = true
+                        }
+                        if (data.message == "(FAILED)" && data.owner == this.id && data.to == to) {
+                            reject(new Error(`Failed sending a PM to ${to}.`))
+                        }
+                    },
+                },
+                emit: () => {
+                    this.socket.emit("say", { message: message, name: to })
+                },
+            })
+        } catch (error) {
+            // The server only sends a late "(FAILED)" event on error, so surviving the 5s window after echo means success
+            if (isReceived && error instanceof SocketTimeoutError) return true
+            throw error
+        }
 
-            this.socket.on("pm", sentCheck)
-        })
-
-        this.socket.emit("say", { message: message, name: to })
-        return sent
+        return true
     }
 
     /**
@@ -4816,60 +4678,44 @@ export class Character extends Observer implements CharacterData {
     public async say(message: string): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [say].")
 
-        const sent = new Promise<void>((resolve, reject) => {
-            const sentCheck = (data: ChatLogData) => {
-                if (data.message == message && data.owner == this.id) {
-                    this.socket.off("chat_log", sentCheck)
-                    this.socket.off("game_error", failCheck)
-                    resolve()
-                }
-            }
-            const failCheck = (data: string | { message: string }) => {
-                if (data == "You can't chat this fast.") {
-                    this.socket.off("chat_log", sentCheck)
-                    this.socket.off("game_error", failCheck)
-                    reject(new Error("You can't chat this fast."))
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("chat_log", sentCheck)
-                this.socket.off("game_error", failCheck)
-                reject(new Error(`say timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("chat_log", sentCheck)
-            this.socket.on("game_error", failCheck)
+        return this.waitForSocketEvents<void>({
+            label: "say",
+            events: {
+                chat_log: (data, { resolve }) => {
+                    if (data.message == message && data.owner == this.id) resolve()
+                },
+                game_error: (data, { reject }) => {
+                    if (data == "You can't chat this fast.") {
+                        reject(new Error("You can't chat this fast."))
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("say", { message: message })
+            },
         })
-
-        this.socket.emit("say", { message: message })
-        return sent
     }
 
     public async sendFriendRequest(id: string): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [sendFriendRequest].")
 
-        const requestSent = new Promise<void>((resolve, reject) => {
-            const check = (data: GameResponseData) => {
-                if (typeof data == "string") {
+        return this.waitForSocketEvents<void>({
+            label: "sendFriendRequest",
+            events: {
+                game_response: (data, { resolve, reject }) => {
                     if (data == "friend_already" || data == "friend_rsent") {
                         // We are already friends, or the request has been sent
-                        this.socket.off("game_response", check)
                         resolve()
                     } else if (data == "friend_rleft") {
                         // We couldn't send the friend request
-                        this.socket.off("game_response", check)
                         reject(new Error(`${id} is not online on the same server.`))
                     }
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("game_response", check)
-                reject(new Error(`sendFriendRequest timeout(${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", check)
+                },
+            },
+            emit: () => {
+                this.socket.emit("friend", { event: "request", name: id })
+            },
         })
-        this.socket.emit("friend", { event: "request", name: id })
-        return requestSent
     }
 
     public async sendGold(to: string, amount: number): Promise<number> {
@@ -4939,22 +4785,17 @@ export class Character extends Observer implements CharacterData {
      */
     public async sendPartyInvite(id: string): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [sendPartyInvite].")
-        const invited = new Promise<void>((resolve, reject) => {
-            const sentCheck = (data: string) => {
-                if (data == `Invited ${id} to party`) {
-                    this.socket.off("game_log", sentCheck)
-                    resolve()
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("game_log", sentCheck)
-                reject(new Error(`sendPartyInvite timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_log", sentCheck)
+        return this.waitForSocketEvents<void>({
+            label: "sendPartyInvite",
+            events: {
+                game_log: (data, { resolve }) => {
+                    if (data == `Invited ${id} to party`) resolve()
+                },
+            },
+            emit: () => {
+                this.socket.emit("party", { event: "invite", name: id })
+            },
         })
-
-        this.socket.emit("party", { event: "invite", name: id })
-        return invited
     }
 
     /**
@@ -5578,33 +5419,30 @@ export class Character extends Observer implements CharacterData {
      * @memberof Character
      */
     public async startKonami(): Promise<MonsterName> {
-        const started = new Promise<MonsterName>((resolve, reject) => {
-            const successCheck = (data: GameResponseData) => {
-                if (typeof data !== "object") return
-                if (data.response !== "target_lock") return
-                this.socket.off("game_response", successCheck)
-                resolve(data.monster)
-            }
-            setTimeout(() => {
-                this.socket.off("game_response", successCheck)
-                reject(new Error("startKonami timeout (5000ms)"))
-            }, 5000)
-            this.socket.on("game_response", successCheck)
+        return this.waitForSocketEvents<MonsterName>({
+            label: "startKonami",
+            timeoutMs: 5000,
+            events: {
+                game_response: (data, { resolve }) => {
+                    if (typeof data !== "object") return
+                    if (data.response !== "target_lock") return
+                    resolve(data.monster)
+                },
+            },
+            emit: () => {
+                this.socket.emit("move", { key: "up" })
+                this.socket.emit("move", { key: "up" })
+                this.socket.emit("move", { key: "down" })
+                this.socket.emit("move", { key: "down" })
+                this.socket.emit("move", { key: "left" })
+                this.socket.emit("move", { key: "right" })
+                this.socket.emit("move", { key: "left" })
+                this.socket.emit("move", { key: "right" })
+                this.socket.emit("interaction", { key: "B" })
+                this.socket.emit("interaction", { key: "A" })
+                this.socket.emit("interaction", { key: "enter" })
+            },
         })
-
-        this.socket.emit("move", { key: "up" })
-        this.socket.emit("move", { key: "up" })
-        this.socket.emit("move", { key: "down" })
-        this.socket.emit("move", { key: "down" })
-        this.socket.emit("move", { key: "left" })
-        this.socket.emit("move", { key: "right" })
-        this.socket.emit("move", { key: "left" })
-        this.socket.emit("move", { key: "right" })
-        this.socket.emit("interaction", { key: "B" })
-        this.socket.emit("interaction", { key: "A" })
-        this.socket.emit("interaction", { key: "enter" })
-
-        return started
     }
 
     public async stopSmartMove(): Promise<IPosition> {
@@ -5738,35 +5576,26 @@ export class Character extends Observer implements CharacterData {
         if (this.G.skills.snowball.mp > this.mp) throw new Error("Not enough MP to throw a snowball.")
         if (snowball === undefined) throw new Error("We don't have any snowballs in our inventory.")
 
-        const throwStarted = new Promise<string>((resolve, reject) => {
-            let projectile: string
-
-            const attackCheck = (data: ActionData) => {
-                if (data.attacker == this.id && data.type == "snowball" && data.target == target) {
-                    projectile = data.pid
-                }
-            }
-
-            const cooldownCheck = (data: EvalData) => {
-                if (typeof data === "string") return
-                if (/skill_timeout\s*\(\s*['"]snowball['"]\s*,?\s*(\d+\.?\d+?)?\s*\)/.test(data.code)) {
-                    this.socket.off("action", attackCheck)
-                    this.socket.off("eval", cooldownCheck)
-                    resolve(projectile)
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("action", attackCheck)
-                this.socket.off("eval", cooldownCheck)
-                reject(new Error(`throwsnowball timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("action", attackCheck)
-            this.socket.on("eval", cooldownCheck)
+        let projectile: string
+        return this.waitForSocketEvents<string>({
+            label: "throwSnowball",
+            events: {
+                action: (data) => {
+                    if (data.attacker == this.id && data.type == "snowball" && data.target == target) {
+                        projectile = data.pid
+                    }
+                },
+                eval: (data, { resolve }) => {
+                    if (typeof data === "string") return
+                    if (/skill_timeout\s*\(\s*['"]snowball['"]\s*,?\s*(\d+\.?\d+?)?\s*\)/.test(data.code)) {
+                        resolve(projectile)
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("skill", { id: target, name: "snowball", num: snowball })
+            },
         })
-
-        this.socket.emit("skill", { id: target, name: "snowball", num: snowball })
-        return throwStarted
     }
 
     /**
@@ -5781,60 +5610,44 @@ export class Character extends Observer implements CharacterData {
      */
     public async transport(map: MapName, spawn: number): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [transport].")
-        const transportComplete = new Promise<void>((resolve, reject) => {
-            const transportCheck = (data: NewMapData) => {
-                this.socket.off("game_response", failCheck)
-                if (data.name == map) resolve()
-                else reject(new Error(`We are now in ${data.name}, but we should be in ${map}`))
-            }
+        // Leaving/entering the bank can take a while
+        const timeoutMs =
+            this.map.startsWith("bank") || map.startsWith("bank") ? Constants.TIMEOUT * 5 : Constants.TIMEOUT
 
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "bank_opx" && data.reason == "mounted") {
-                        this.socket.off("game_response", failCheck)
-                        this.socket.off("new_map", transportCheck)
-                        reject(new Error(`${data.name} is currently in the bank, we can't enter.`))
-                    } else if (data.response == "cant_escape" && data.place == "transport") {
-                        this.socket.off("game_response", failCheck)
-                        this.socket.off("new_map", transportCheck)
-                        reject(new Error("We can't transport (can't escape)re"))
+        return this.waitForSocketEvents<void>({
+            label: "transport",
+            timeoutMs,
+            events: {
+                new_map: (data, { resolve, reject }) => {
+                    if (data.name == map) resolve()
+                    else reject(new Error(`We are now in ${data.name}, but we should be in ${map}`))
+                },
+                game_response: (data, { reject }) => {
+                    if (typeof data == "object") {
+                        if (data.response == "bank_opx" && data.reason == "mounted") {
+                            reject(new Error(`${data.name} is currently in the bank, we can't enter.`))
+                        } else if (data.response == "cant_escape" && data.place == "transport") {
+                            reject(new Error("We can't transport (can't escape)re"))
+                        }
+                    } else if (typeof data == "string") {
+                        if (data == "cant_enter") {
+                            reject(
+                                new Error(
+                                    `The door to spawn ${spawn} on ${map} requires a key. Use 'enter' instead of 'transport'.`,
+                                ),
+                            )
+                        } else if (data == "transport_cant_locked") {
+                            reject(new Error(`We haven't unlocked the door to spawn ${spawn} on ${map}.`))
+                        } else if (data == "transport_cant_reach") {
+                            reject(new Error(`We are too far away from the door to spawn ${spawn} on ${map}.`))
+                        }
                     }
-                } else if (typeof data == "string") {
-                    if (data == "cant_enter") {
-                        this.socket.off("game_response", failCheck)
-                        this.socket.off("new_map", transportCheck)
-                        reject(
-                            new Error(
-                                `The door to spawn ${spawn} on ${map} requires a key. Use 'enter' instead of 'transport'.`,
-                            ),
-                        )
-                    } else if (data == "transport_cant_locked") {
-                        this.socket.off("game_response", failCheck)
-                        this.socket.off("new_map", transportCheck)
-                        reject(new Error(`We haven't unlocked the door to spawn ${spawn} on ${map}.`))
-                    } else if (data == "transport_cant_reach") {
-                        this.socket.off("game_response", failCheck)
-                        this.socket.off("new_map", transportCheck)
-                        reject(new Error(`We are too far away from the door to spawn ${spawn} on ${map}.`))
-                    }
-                }
-            }
-
-            // Leaving/entering the bank can take a while
-            const timeout =
-                this.map.startsWith("bank") || map.startsWith("bank") ? Constants.TIMEOUT * 5 : Constants.TIMEOUT
-
-            setTimeout(() => {
-                this.socket.off("game_response", failCheck)
-                this.socket.off("new_map", transportCheck)
-                reject(new Error(`transport timeout (${timeout}ms)`))
-            }, timeout)
-            this.socket.on("game_response", failCheck)
-            this.socket.once("new_map", transportCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("transport", { s: spawn, to: map })
+            },
         })
-
-        this.socket.emit("transport", { s: spawn, to: map })
-        return transportComplete
     }
 
     /**
@@ -5901,33 +5714,23 @@ export class Character extends Observer implements CharacterData {
     public async unfriend(id: string): Promise<FriendData> {
         if (!this.ready) throw new Error("We aren't ready yet [unfriend].")
 
-        const unfriended = new Promise<FriendData>((resolve, reject) => {
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "unfriend_failed") {
-                        this.socket.off("friend", check)
-                        this.socket.off("game_response", failCheck)
+        return this.waitForSocketEvents<FriendData>({
+            label: "unfriend",
+            timeoutMs: 2500,
+            events: {
+                game_response: (data, { reject }) => {
+                    if (typeof data == "object" && data.response == "unfriend_failed") {
                         reject(new Error(`unfriend failed (${data.reason})`))
                     }
-                }
-            }
-            const check = (data: FriendData) => {
-                if (data.event == "lost") {
-                    this.socket.off("friend", check)
-                    this.socket.off("game_response", failCheck)
-                    resolve(data)
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("friend", check)
-                this.socket.off("game_response", failCheck)
-                reject(new Error("unfriend timeout(2500ms)"))
-            }, 2500)
-            this.socket.on("friend", check)
-            this.socket.on("game_response", failCheck)
+                },
+                friend: (data, { resolve }) => {
+                    if (data.event == "lost") resolve(data)
+                },
+            },
+            emit: () => {
+                this.socket.emit("friend", { event: "unfriend", name: id })
+            },
         })
-        this.socket.emit("friend", { event: "unfriend", name: id })
-        return unfriended
     }
 
     /**
