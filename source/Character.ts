@@ -44,7 +44,6 @@ import type {
     LoadedData,
     MerritStatusData,
     AuthData,
-    DisappearingTextData,
     GameLogData,
     UIData,
     UpgradeData,
@@ -61,7 +60,6 @@ import type {
     HitData,
     QInfo,
     SkillTimeoutData,
-    TavernEventData,
     BuySuccessGRDataObject,
     EmoteSkillName,
     ProjectileSkillGRDataObject,
@@ -1205,41 +1203,24 @@ export class Character extends Observer implements CharacterData {
             throw new AggregateError([tokenInfo.monstertoken.error, tokenInfo.funtoken.error, tokenInfo.pvptoken.error])
         }
 
-        const itemBought = new Promise<void>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("player", playerCheck)
-                this.socket.off("game_response", gameResponseCheck)
-                clearTimeout(timeout)
-            }
-            const playerCheck = (data: CharacterData) => {
-                const numNow = this.countItem(itemName, data.items)
-                if (numNow > numBefore) {
-                    cleanup()
-                    resolve()
-                }
-            }
-
-            const gameResponseCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "exchange_notenough") {
-                        cleanup()
+        const invTokens = this.locateItem(useToken)
+        return this.waitForSocketEvents<void>({
+            label: "buyWithTokens",
+            events: {
+                player: (data, { resolve }) => {
+                    const numNow = this.countItem(itemName, data.items)
+                    if (numNow > numBefore) resolve()
+                },
+                game_response: (data, { reject }) => {
+                    if (typeof data == "object" && data.response == "exchange_notenough") {
                         reject(new Error(`Not enough tokens to buy ${itemName}.`))
                     }
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`buyWithTokens timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("player", playerCheck)
-            this.socket.on("game_response", gameResponseCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("exchange_buy", { name: itemName, num: invTokens, q: this.items[invTokens].q })
+            },
         })
-
-        const invTokens = this.locateItem(useToken)
-        this.socket.emit("exchange_buy", { name: itemName, num: invTokens, q: this.items[invTokens].q })
-        return itemBought
     }
 
     public async buyFromMerchant(id: string, slot: TradeSlotType, rid: string, quantity = 1): Promise<ItemData> {
@@ -1277,28 +1258,19 @@ export class Character extends Observer implements CharacterData {
             quantity = buyableQuantity
         }
 
-        const itemBought = new Promise<ItemData>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("ui", buyCheck)
-                clearTimeout(timeout)
-            }
-
-            const buyCheck = (data: UIData) => {
-                if (data.type == "+$$" && data.seller == id && data.buyer == this.id && data.slot == slot) {
-                    cleanup()
-                    resolve(data.item)
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`buy timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("ui", buyCheck)
+        return this.waitForSocketEvents<ItemData>({
+            label: "buyFromMerchant",
+            events: {
+                ui: (data, { resolve }) => {
+                    if (data.type == "+$$" && data.seller == id && data.buyer == this.id && data.slot == slot) {
+                        resolve(data.item)
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("trade_buy", { id: id, q: quantity.toString(), rid: rid, slot: slot })
+            },
         })
-
-        this.socket.emit("trade_buy", { id: id, q: quantity.toString(), rid: rid, slot: slot })
-        return itemBought
     }
 
     /**
@@ -1317,48 +1289,31 @@ export class Character extends Observer implements CharacterData {
 
         const numBefore = this.countItem(item.name, this.items)
 
-        const bought = new Promise<void>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("game_log", failCheck)
-                this.socket.off("game_response", failCheck2)
-                this.socket.off("player", successCheck)
-                clearTimeout(timeout)
-            }
-            const failCheck = (message: string) => {
-                if (message == "Item gone") {
-                    cleanup()
-                    reject(new Error(`${item.name} is no longer available from Ponty.`))
-                }
-            }
-
-            const failCheck2 = (message: GameResponseData) => {
-                if (typeof message == "string") {
+        return this.waitForSocketEvents<void>({
+            label: "buyFromPonty",
+            timeoutMs: 5000,
+            events: {
+                game_log: (message, { reject }) => {
+                    if (message == "Item gone") {
+                        reject(new Error(`${item.name} is no longer available from Ponty.`))
+                    }
+                },
+                game_response: (message, { reject }) => {
                     if (message == "buy_cost") {
-                        cleanup()
                         reject(new Error(`We don't have enough money to buy ${item.name} from Ponty.`))
                     }
-                }
-            }
-
-            const successCheck = (data: CharacterData) => {
-                const numNow = this.countItem(item.name, data.items)
-                if ((item.q && numNow == numBefore + item.q) || numNow == numBefore + 1) {
-                    cleanup()
-                    resolve()
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error("buyFromPonty timeout (5000ms)"))
-            }, 5000)
-            this.socket.on("game_log", failCheck)
-            this.socket.on("game_response", failCheck2)
-            this.socket.on("player", successCheck)
+                },
+                player: (data, { resolve }) => {
+                    const numNow = this.countItem(item.name, data.items)
+                    if ((item.q && numNow == numBefore + item.q) || numNow == numBefore + 1) {
+                        resolve()
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("sbuy", { rid: item.rid })
+            },
         })
-
-        this.socket.emit("sbuy", { rid: item.rid })
-        return bought
     }
 
     /**
@@ -1446,40 +1401,35 @@ export class Character extends Observer implements CharacterData {
         if (item1Info.level != item2Info.level || item1Info.level != item3Info.level)
             throw new Error("You can only combine 3 items of the same level.")
 
-        const compoundChance = new Promise<GameResponseDataUpgradeChance>((resolve, reject) => {
-            const gameResponseCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "bank_restrictions" && data.place == "compound") {
-                        this.socket.off("game_response", gameResponseCheck)
-                        reject(new Error("You can't compound items in the bank."))
-                    } else if (
-                        data.response == "compound_chance" &&
-                        data.item.name == item1Info.name &&
-                        data.item.level == item1Info.level
-                    ) {
-                        resolve(data)
+        return this.waitForSocketEvents<GameResponseDataUpgradeChance>({
+            label: "calculateCompound",
+            events: {
+                game_response: (data, { resolve, reject }) => {
+                    if (typeof data == "object") {
+                        if (data.response == "bank_restrictions" && data.place == "compound") {
+                            reject(new Error("You can't compound items in the bank."))
+                        } else if (
+                            data.response == "compound_chance" &&
+                            data.item.name == item1Info.name &&
+                            data.item.level == item1Info.level
+                        ) {
+                            resolve(data)
+                        }
+                    } else if (typeof data == "string") {
+                        reject(new Error(data))
                     }
-                } else if (typeof data == "string") {
-                    this.socket.off("game_response", gameResponseCheck)
-                    reject(new Error(data))
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", gameResponseCheck)
-                reject(new Error(`calculateCompound timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", gameResponseCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("compound", {
+                    calculate: true,
+                    clevel: item1Info.level,
+                    items: [item1Pos, item2Pos, item3Pos],
+                    offering_num: offeringPos,
+                    scroll_num: cscrollPos,
+                })
+            },
         })
-
-        this.socket.emit("compound", {
-            calculate: true,
-            clevel: item1Info.level,
-            items: [item1Pos, item2Pos, item3Pos],
-            offering_num: offeringPos,
-            scroll_num: cscrollPos,
-        })
-        return compoundChance
     }
 
     /**
@@ -1515,65 +1465,55 @@ export class Character extends Observer implements CharacterData {
             throw new Error(`There is no item in inventory slot ${offeringPos} (offering).`)
         }
 
-        const upgradeChance = new Promise<GameResponseDataUpgradeChance>((resolve, reject) => {
-            const gameResponseCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "bank_restrictions" && data.place == "upgrade") {
-                        this.socket.off("game_response", gameResponseCheck)
-                        reject(new Error("You can't upgrade items in the bank."))
-                    } else if (data.response == "item_locked" && data.place == "upgrade") {
-                        this.socket.off("game_response", gameResponseCheck)
-                        reject(new Error("You can't upgrade locked items."))
-                    } else if (data.response == "get_closer" && data.place == "upgrade") {
-                        this.socket.off("game_response", gameResponseCheck)
-                        reject(new Error("We are too far away to upgrade items."))
-                    } else if (
-                        data.response == "upgrade_chance" &&
-                        data.item.name == itemInfo.name &&
-                        data.item.level == itemInfo.level
-                    ) {
-                        this.socket.off("game_response", gameResponseCheck)
-                        resolve(data)
+        return this.waitForSocketEvents<GameResponseDataUpgradeChance>({
+            label: "calculateUpgrade",
+            events: {
+                game_response: (data, { resolve, reject }) => {
+                    if (typeof data == "object") {
+                        if (data.response == "bank_restrictions" && data.place == "upgrade") {
+                            reject(new Error("You can't upgrade items in the bank."))
+                        } else if (data.response == "item_locked" && data.place == "upgrade") {
+                            reject(new Error("You can't upgrade locked items."))
+                        } else if (data.response == "get_closer" && data.place == "upgrade") {
+                            reject(new Error("We are too far away to upgrade items."))
+                        } else if (
+                            data.response == "upgrade_chance" &&
+                            data.item.name == itemInfo.name &&
+                            data.item.level == itemInfo.level
+                        ) {
+                            resolve(data)
+                        }
+                    } else if (typeof data == "string") {
+                        if (data == "bank_restrictions") {
+                            reject(new Error("We can't upgrade things in the bank."))
+                        } else if (data == "upgrade_in_progress") {
+                            reject(new Error("We are already upgrading something."))
+                        } else if (data == "upgrade_incompatible_scroll") {
+                            reject(
+                                new Error(
+                                    `The scroll we're trying to use (${scrollInfo.name}) isn't a high enough grade to upgrade this item.`,
+                                ),
+                            )
+                        } else if (data == "upgrade_invalid_offering") {
+                            reject(
+                                new Error(
+                                    `The upgrade we're trying to use (${offeringInfo.name}) isn't enough to upgrade this item.`,
+                                ),
+                            )
+                        }
                     }
-                } else if (typeof data == "string") {
-                    if (data == "bank_restrictions") {
-                        this.socket.off("game_response", gameResponseCheck)
-                        reject(new Error("We can't upgrade things in the bank."))
-                    } else if (data == "upgrade_in_progress") {
-                        this.socket.off("game_response", gameResponseCheck)
-                        reject(new Error("We are already upgrading something."))
-                    } else if (data == "upgrade_incompatible_scroll") {
-                        this.socket.off("game_response", gameResponseCheck)
-                        reject(
-                            new Error(
-                                `The scroll we're trying to use (${scrollInfo.name}) isn't a high enough grade to upgrade this item.`,
-                            ),
-                        )
-                    } else if (data == "upgrade_invalid_offering") {
-                        this.socket.off("game_response", gameResponseCheck)
-                        reject(
-                            new Error(
-                                `The upgrade we're trying to use (${offeringInfo.name}) isn't enough to upgrade this item.`,
-                            ),
-                        )
-                    }
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("game_response", gameResponseCheck)
-                reject(new Error(`calculateUpgrade timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", gameResponseCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("upgrade", {
+                    calculate: true,
+                    clevel: this.items[itemPos].level,
+                    item_num: itemPos,
+                    offering_num: offeringPos,
+                    scroll_num: scrollPos,
+                })
+            },
         })
-
-        this.socket.emit("upgrade", {
-            calculate: true,
-            clevel: this.items[itemPos].level,
-            item_num: itemPos,
-            offering_num: offeringPos,
-            scroll_num: scrollPos,
-        })
-        return upgradeChance
     }
 
     public calculateDamageRange(
@@ -2492,23 +2432,17 @@ export class Character extends Observer implements CharacterData {
         if (!this.ready) throw new Error("We aren't ready yet [closeMerchantStand].")
         if (!this.stand) return // It's already closed
 
-        const closed = new Promise<void>((resolve, reject) => {
-            const checkStand = (data: CharacterData) => {
-                if (!data.stand) {
-                    this.socket.off("player", checkStand)
-                    resolve()
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("player", checkStand)
-                reject(new Error(`closeMerchantStand timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("player", checkStand)
+        return this.waitForSocketEvents<void>({
+            label: "closeMerchantStand",
+            events: {
+                player: (data, { resolve }) => {
+                    if (!data.stand) resolve()
+                },
+            },
+            emit: () => {
+                this.socket.emit("merchant", { close: 1 })
+            },
         })
-
-        this.socket.emit("merchant", { close: 1 })
-        return closed
     }
 
     /**
@@ -2546,79 +2480,55 @@ export class Character extends Observer implements CharacterData {
         if (item1Info.level != item2Info.level || item1Info.level != item3Info.level)
             throw new Error("You can only combine 3 items of the same level.")
 
-        // Check if the upgrade started
-        const compoundStarted = new Promise<QInfo>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("game_response", gameResponseCheck)
-                this.socket.off("player", playerCheck)
-                clearTimeout(timeout)
-            }
-
-            const gameResponseCheck = (data: GameResponseData) => {
-                if (typeof data == "string") {
-                    if (!data.startsWith("compound")) return
-                    cleanup()
-                    reject(new Error(`Failed to compound (${data})`))
-                } else if (typeof data == "object") {
-                    if ((data as any).place !== "compound") return
-                    cleanup()
-                    reject(new Error(`Failed to compound (${data.response})`))
-                }
-            }
-
-            const playerCheck = (data: CharacterData) => {
-                if (data.q.compound) {
-                    cleanup()
-                    resolve(data.q)
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`Failed to compound (Timeout (${Constants.TIMEOUT}ms))`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("game_response", gameResponseCheck)
-            this.socket.on("player", playerCheck)
+        // Check if the compound started
+        const compoundStarted = await this.waitForSocketEvents<QInfo>({
+            label: "compound",
+            events: {
+                game_response: (data, { reject }) => {
+                    if (typeof data == "string") {
+                        if (!data.startsWith("compound")) return
+                        reject(new Error(`Failed to compound (${data})`))
+                    } else if (typeof data == "object") {
+                        if ((data as any).place !== "compound") return
+                        reject(new Error(`Failed to compound (${data.response})`))
+                    }
+                },
+                player: (data, { resolve }) => {
+                    if (data.q.compound) resolve(data.q)
+                },
+            },
+            emit: () => {
+                this.socket.emit("compound", {
+                    clevel: item1Info.level,
+                    items: [item1Pos, item2Pos, item3Pos],
+                    offering_num: offeringPos,
+                    scroll_num: cscrollPos,
+                })
+            },
         })
-
-        this.socket.emit("compound", {
-            clevel: item1Info.level,
-            items: [item1Pos, item2Pos, item3Pos],
-            offering_num: offeringPos,
-            scroll_num: cscrollPos,
-        })
-        const timeoutMS = (await compoundStarted).compound.ms + Constants.TIMEOUT
+        const timeoutMS = compoundStarted.compound.ms + Constants.TIMEOUT
 
         // Check for the compound result
-        return new Promise<boolean>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("player", playerCheck)
-                clearTimeout(timeout)
-            }
-
-            const playerCheck = (data: CharacterData) => {
-                if (data.hitchhikers) {
+        return this.waitForSocketEvents<boolean>({
+            label: "compound",
+            timeoutMs: timeoutMS,
+            events: {
+                player: (data, { resolve }) => {
+                    if (!data.hitchhikers) return
                     for (const [hitchHikerEvent, hitchHikerData] of data.hitchhikers) {
                         if (hitchHikerEvent == "game_response" && typeof hitchHikerData == "object") {
                             const newData = hitchHikerData as GameResponseDataObject
                             if (newData.response == "compound_success") {
-                                cleanup()
                                 resolve(true)
+                                return
                             } else if (newData.response == "compound_fail") {
-                                cleanup()
                                 resolve(false)
+                                return
                             }
                         }
                     }
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`Failed to compound (Timeout: ${timeoutMS}ms)`))
-            }, timeoutMS)
-            this.socket.on("player", playerCheck)
+                },
+            },
         })
     }
 
@@ -2657,25 +2567,19 @@ export class Character extends Observer implements CharacterData {
             itemPositions.push([i, itemPos])
         }
 
-        const crafted = new Promise<void>((resolve, reject) => {
-            const successCheck = async (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "craft" && data.name == item) {
-                        this.socket.off("game_response", successCheck)
+        return this.waitForSocketEvents<void>({
+            label: "craft",
+            events: {
+                game_response: (data, { resolve }) => {
+                    if (typeof data == "object" && data.response == "craft" && data.name == item) {
                         resolve()
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", successCheck)
-                reject(new Error(`craft timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", successCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("craft", { items: itemPositions })
+            },
         })
-
-        this.socket.emit("craft", { items: itemPositions })
-        return crafted
     }
 
     // TODO: Add promises
@@ -2790,34 +2694,30 @@ export class Character extends Observer implements CharacterData {
         }
 
         const bankItemCount = this.countItem(item.name, this.bank[bankPack])
-        const swapped = new Promise<void>((resolve, reject) => {
-            const checkDeposit = (data: CharacterData) => {
-                if (!data.user) {
-                    if (data.map !== "bank" && data.map !== "bank_b" && data.map !== "bank_u") {
-                        this.socket.off("player", checkDeposit)
-                        return reject(new Error(`We're not in the bank (we're in '${data.map}')`))
+        return this.waitForSocketEvents<void>({
+            label: "depositItem",
+            events: {
+                player: (data, { resolve, reject }) => {
+                    if (!data.user) {
+                        if (data.map !== "bank" && data.map !== "bank_b" && data.map !== "bank_u") {
+                            reject(new Error(`We're not in the bank (we're in '${data.map}')`))
+                        }
+                        return
                     }
-                } else {
+
                     const newBankItemCount = this.countItem(item.name, data.user[bankPack])
                     if (
                         (item.q && newBankItemCount == bankItemCount + item.q) ||
                         (!item.q && newBankItemCount == bankItemCount + 1)
                     ) {
-                        this.socket.off("player", checkDeposit)
-                        return resolve()
+                        resolve()
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("player", checkDeposit)
-                reject(new Error(`depositItem timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("player", checkDeposit)
+                },
+            },
+            emit: () => {
+                this.socket.emit("bank", { inv: inventoryPos, operation: "swap", pack: bankPack, str: bankSlot })
+            },
         })
-
-        this.socket.emit("bank", { inv: inventoryPos, operation: "swap", pack: bankPack, str: bankSlot })
-        return swapped
     }
 
     /**
@@ -2845,52 +2745,42 @@ export class Character extends Observer implements CharacterData {
         if (gInfo.cost > this.gold)
             throw new Error(`We don't have enough gold to dismantle ${itemData.name} (cost is ${gInfo.cost}).`)
 
-        const dismantled = new Promise<void>((resolve, reject) => {
-            const successCheck = async (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "dismantle" && data.name == itemData.name) {
-                        this.socket.off("game_response", successCheck)
+        return this.waitForSocketEvents<void>({
+            label: "dismantle",
+            events: {
+                game_response: (data, { resolve }) => {
+                    if (typeof data == "object" && data.response == "dismantle" && data.name == itemData.name) {
                         resolve()
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", successCheck)
-                reject(new Error(`dismantle timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", successCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("dismantle", { num: slot })
+            },
         })
-
-        this.socket.emit("dismantle", { num: slot })
-        return dismantled
     }
 
     public async donateGold(amount: number): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [donateGold].")
         if (this.gold < amount) throw new Error(`We don't have ${amount} gold to donate.`)
-        const donated = new Promise<void>((resolve, reject) => {
-            const checkDonate = (data: GameResponseData) => {
-                if (typeof data == "object") {
+        return this.waitForSocketEvents<void>({
+            label: "donateGold",
+            events: {
+                game_response: (data, { resolve }) => {
                     if (
-                        data.response == "donate_gum" ||
-                        data.response == "donate_low" ||
-                        data.response == "donate_thx"
+                        typeof data == "object" &&
+                        (data.response == "donate_gum" ||
+                            data.response == "donate_low" ||
+                            data.response == "donate_thx")
                     ) {
-                        this.socket.off("game_response", checkDonate)
                         resolve()
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", checkDonate)
-                reject(new Error(`depositItem timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", checkDonate)
+                },
+            },
+            emit: () => {
+                this.socket.emit("donate", { gold: amount })
+            },
         })
-        this.socket.emit("donate", { gold: amount })
-        return donated
     }
 
     // NOTE: UNTESTED
@@ -3041,46 +2931,38 @@ export class Character extends Observer implements CharacterData {
         const iInfo = this.items[inventoryPos]
         // const gInfo = this.game.G.items[iInfo.name]
         // const beforeSlots = this.game.character.slots
-        const equipFinished = new Promise<void>((resolve, reject) => {
-            const equipCheck = (data: CharacterData) => {
-                if (equipSlot) {
-                    // Check the slot we equipped it to
-                    const item = data.slots[equipSlot]
-                    if (item && item.name == iInfo.name && item.level == iInfo.level && item.p == iInfo.p) {
-                        this.socket.off("player", equipCheck)
-                        this.socket.off("disappearing_text", cantEquipCheck)
-                        resolve()
+        return this.waitForSocketEvents<void>({
+            label: "equip",
+            events: {
+                player: (data, { resolve }) => {
+                    if (equipSlot) {
+                        // Check the slot we equipped it to
+                        const item = data.slots[equipSlot]
+                        if (item && item.name == iInfo.name && item.level == iInfo.level && item.p == iInfo.p) {
+                            resolve()
+                        }
+                        return
                     }
-                } else {
+
                     // Look for the item in all of the slots
                     for (const slot in data.slots) {
                         const item = data.slots[slot as SlotType]
                         if (item && item.name == iInfo.name) {
-                            this.socket.off("player", equipCheck)
-                            this.socket.off("disappearing_text", cantEquipCheck)
                             resolve()
+                            return
                         }
                     }
-                }
-            }
-            const cantEquipCheck = (data: DisappearingTextData) => {
-                if (data.id == this.id && data.message == "CAN'T EQUIP") {
-                    this.socket.off("player", equipCheck)
-                    this.socket.off("disappearing_text", cantEquipCheck)
-                    reject(new Error(`Can't equip '${inventoryPos}' (${iInfo.name})`))
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("player", equipCheck)
-                this.socket.off("disappearing_text", cantEquipCheck)
-                reject(new Error(`equip timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("player", equipCheck)
-            this.socket.on("disappearing_text", cantEquipCheck)
+                },
+                disappearing_text: (data, { reject }) => {
+                    if (data.id == this.id && data.message == "CAN'T EQUIP") {
+                        reject(new Error(`Can't equip '${inventoryPos}' (${iInfo.name})`))
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("equip", { num: inventoryPos, slot: equipSlot })
+            },
         })
-
-        this.socket.emit("equip", { num: inventoryPos, slot: equipSlot })
-        return equipFinished
     }
 
     /**
@@ -3104,67 +2986,45 @@ export class Character extends Observer implements CharacterData {
         if (!this.items[inventoryPos]) throw new Error(`No item in inventory slot ${inventoryPos}.`)
         if (this.G.maps[this.map].mount) throw new Error("We can't exchange things in the bank.")
 
-        const exchangeStarted = new Promise<number>((resolve, reject) => {
-            const startedCheck = (data: CharacterData) => {
-                if (data.q.exchange) {
-                    this.socket.off("player", startedCheck)
-                    this.socket.off("game_response", bankCheck)
-                    resolve(data.q.exchange.ms)
-                }
-            }
-            const bankCheck = (data: GameResponseData) => {
-                if (typeof data == "object" && data.response == "bank_restrictions" && data.place == "upgrade") {
-                    this.socket.off("player", startedCheck)
-                    this.socket.off("game_response", bankCheck)
-                    reject(new Error("You can't exchange items in the bank."))
-                } else if (typeof data == "string") {
-                    if (data == "exchange_notenough") {
-                        this.socket.off("player", startedCheck)
-                        this.socket.off("game_response", bankCheck)
-                        reject(new Error("We don't have enough items to exchange."))
-                    } else if (data == "exchange_existing") {
-                        this.socket.off("player", startedCheck)
-                        this.socket.off("game_response", bankCheck)
-                        reject(new Error("We are already exchanging something."))
+        const exchangeMs = await this.waitForSocketEvents<number>({
+            label: "exchange_start",
+            timeoutMs: 5000,
+            events: {
+                player: (data, { resolve }) => {
+                    if (data.q.exchange) resolve(data.q.exchange.ms)
+                },
+                game_response: (data, { reject }) => {
+                    if (typeof data == "object" && data.response == "bank_restrictions" && data.place == "upgrade") {
+                        reject(new Error("You can't exchange items in the bank."))
+                    } else if (typeof data == "string") {
+                        if (data == "exchange_notenough") {
+                            reject(new Error("We don't have enough items to exchange."))
+                        } else if (data == "exchange_existing") {
+                            reject(new Error("We are already exchanging something."))
+                        }
                     }
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("player", startedCheck)
-                this.socket.off("game_response", bankCheck)
-                reject(new Error("exchange_start timeout (5000ms)"))
-            }, 5000)
-            this.socket.on("game_response", bankCheck)
-            this.socket.on("player", startedCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("exchange", { item_num: inventoryPos, q: this.items[inventoryPos]?.q })
+            },
         })
+        const timeoutMS = exchangeMs + Constants.TIMEOUT
 
-        this.socket.emit("exchange", { item_num: inventoryPos, q: this.items[inventoryPos]?.q })
-        const timeoutMS = (await exchangeStarted) + Constants.TIMEOUT
-
-        return new Promise<string>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("player", completeCheck)
-                this.socket.off("game_log", logCheck)
-                clearTimeout(timeout)
-            }
-            let log: string
-            const logCheck = (data: GameLogData) => {
-                if (typeof data !== "object") return
-                const exchangeRegex = /^Received a/.exec(data.message)
-                if (exchangeRegex) log = exchangeRegex[0]
-            }
-            const completeCheck = (data: CharacterData) => {
-                if (!data.q.exchange) {
-                    cleanup()
-                    resolve(log)
-                }
-            }
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`exchange_complete timeout (${timeoutMS}ms)`))
-            }, timeoutMS)
-            this.socket.on("player", completeCheck)
-            this.socket.on("game_log", logCheck)
+        let log: string | undefined
+        return this.waitForSocketEvents<string>({
+            label: "exchange_complete",
+            timeoutMs: timeoutMS,
+            events: {
+                game_log: (data) => {
+                    if (typeof data !== "object") return
+                    const exchangeRegex = /^Received a/.exec(data.message)
+                    if (exchangeRegex) log = exchangeRegex[0]
+                },
+                player: (data, { resolve }) => {
+                    if (!data.q.exchange) resolve(log)
+                },
+            },
         })
     }
 
@@ -3615,55 +3475,45 @@ export class Character extends Observer implements CharacterData {
     public getLostAndFoundItems(): Promise<ItemDataTrade[]> {
         if (!this.ready) throw new Error("We aren't ready yet [getLostAndFoundItems].")
         if (this.map !== "woffice") throw new Error("Too far away from lostandfound NPC.")
-        const lostAndFoundItems = new Promise<ItemDataTrade[]>((resolve, reject) => {
-            const distanceCheck = (data: GameResponseData) => {
-                if (data == "buy_get_closer") {
-                    this.socket.off("game_response", distanceCheck)
-                    this.socket.off("lostandfound", lostAndFoundItems)
-                    reject(new Error("Too far away from lostandfound NPC."))
-                }
-            }
-
-            const lostAndFoundItems = (data: ItemDataTrade[]) => {
-                this.socket.off("game_response", distanceCheck)
-                this.socket.off("lostandfound", lostAndFoundItems)
-
-                if (Database.connection) {
-                    // Add the item data to our database
-                    const updateKey = `${this.serverData.name}${this.serverData.region}*ron*`
-                    const nextUpdate = Database.nextUpdate.get(updateKey)
-                    if (!nextUpdate || Date.now() >= nextUpdate) {
-                        NPCModel.updateOne(
-                            {
-                                name: "Ron",
-                                serverIdentifier: this.serverData.name,
-                                serverRegion: this.serverData.region,
-                            },
-                            {
-                                items: data,
-                            },
-                        )
-                            .lean()
-                            .exec()
-                            .catch(console.error)
-                        Database.nextUpdate.set(updateKey, Date.now() + Constants.MONGO_UPDATE_MS)
+        return this.waitForSocketEvents<ItemDataTrade[]>({
+            label: "getLostAndFoundItems",
+            timeoutMs: 5000,
+            events: {
+                game_response: (data, { reject }) => {
+                    if (data == "buy_get_closer") {
+                        reject(new Error("Too far away from lostandfound NPC."))
                     }
-                }
+                },
+                lostandfound: (data, { resolve }) => {
+                    if (Database.connection) {
+                        // Add the item data to our database
+                        const updateKey = `${this.serverData.name}${this.serverData.region}*ron*`
+                        const nextUpdate = Database.nextUpdate.get(updateKey)
+                        if (!nextUpdate || Date.now() >= nextUpdate) {
+                            NPCModel.updateOne(
+                                {
+                                    name: "Ron",
+                                    serverIdentifier: this.serverData.name,
+                                    serverRegion: this.serverData.region,
+                                },
+                                {
+                                    items: data,
+                                },
+                            )
+                                .lean()
+                                .exec()
+                                .catch(console.error)
+                            Database.nextUpdate.set(updateKey, Date.now() + Constants.MONGO_UPDATE_MS)
+                        }
+                    }
 
-                resolve(data)
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", distanceCheck)
-                this.socket.off("lostandfound", lostAndFoundItems)
-                reject(new Error("getLostAndFoundItems timeout (5000ms)"))
-            }, 5000)
-            this.socket.on("lostandfound", lostAndFoundItems)
-            this.socket.on("game_response", distanceCheck)
+                    resolve(data)
+                },
+            },
+            emit: () => {
+                this.socket.emit("lostandfound")
+            },
         })
-
-        this.socket.emit("lostandfound")
-        return lostAndFoundItems
     }
 
     public async getMonsterHuntQuest(): Promise<void> {
@@ -3936,77 +3786,62 @@ export class Character extends Observer implements CharacterData {
 
     public async getPontyItems(): Promise<ItemDataTrade[]> {
         if (!this.ready) throw new Error("We aren't ready yet [getPontyItems].")
-        const pontyItems = new Promise<ItemDataTrade[]>((resolve, reject) => {
-            const distanceCheck = (data: GameResponseData) => {
-                if (data == "buy_get_closer") {
-                    this.socket.off("game_response", distanceCheck)
-                    this.socket.off("secondhands", secondhandsItems)
-                    reject(new Error("Too far away from secondhands NPC."))
-                }
-            }
-
-            const secondhandsItems = (data: ItemDataTrade[]) => {
-                this.socket.off("game_response", distanceCheck)
-                this.socket.off("secondhands", secondhandsItems)
-
-                if (Database.connection) {
-                    // Add the item data to our database
-                    const updateKey = `${this.serverData.name}${this.serverData.region}*ponty*`
-                    const nextUpdate = Database.nextUpdate.get(updateKey)
-                    if (!nextUpdate || Date.now() >= nextUpdate) {
-                        NPCModel.updateOne(
-                            {
-                                name: "Ponty",
-                                serverIdentifier: this.serverData.name,
-                                serverRegion: this.serverData.region,
-                            },
-                            {
-                                items: data,
-                            },
-                        )
-                            .lean()
-                            .exec()
-                            .catch(console.error)
-                        Database.nextUpdate.set(updateKey, Date.now() + Constants.MONGO_UPDATE_MS)
+        return this.waitForSocketEvents<ItemDataTrade[]>({
+            label: "getPontyItems",
+            timeoutMs: 5000,
+            events: {
+                game_response: (data, { reject }) => {
+                    if (data == "buy_get_closer") {
+                        reject(new Error("Too far away from secondhands NPC."))
                     }
-                }
+                },
+                secondhands: (data, { resolve }) => {
+                    if (Database.connection) {
+                        // Add the item data to our database
+                        const updateKey = `${this.serverData.name}${this.serverData.region}*ponty*`
+                        const nextUpdate = Database.nextUpdate.get(updateKey)
+                        if (!nextUpdate || Date.now() >= nextUpdate) {
+                            NPCModel.updateOne(
+                                {
+                                    name: "Ponty",
+                                    serverIdentifier: this.serverData.name,
+                                    serverRegion: this.serverData.region,
+                                },
+                                {
+                                    items: data,
+                                },
+                            )
+                                .lean()
+                                .exec()
+                                .catch(console.error)
+                            Database.nextUpdate.set(updateKey, Date.now() + Constants.MONGO_UPDATE_MS)
+                        }
+                    }
 
-                resolve(data)
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", distanceCheck)
-                this.socket.off("secondhands", secondhandsItems)
-                reject(new Error("getPontyItems timeout (5000ms)"))
-            }, 5000)
-            this.socket.on("secondhands", secondhandsItems)
-            this.socket.on("game_response", distanceCheck)
+                    resolve(data)
+                },
+            },
+            emit: () => {
+                this.socket.emit("secondhands")
+            },
         })
-
-        this.socket.emit("secondhands")
-        return pontyItems
     }
 
     public async getServerReserveGold(): Promise<number> {
         if (!this.ready) throw new Error("We aren't ready yet [getServerReserveGold].")
-        const reserveGold = new Promise<number>((resolve, reject) => {
-            const reserveCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "lostandfound_info") {
-                        this.socket.off("game_response", reserveCheck)
+        return this.waitForSocketEvents<number>({
+            label: "getServerReserveGold",
+            events: {
+                game_response: (data, { resolve }) => {
+                    if (typeof data == "object" && data.response == "lostandfound_info") {
                         resolve(data.gold)
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", reserveCheck)
-                reject(new Error(`getServerReserveGold timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", reserveCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("lostandfound", "info")
+            },
         })
-        this.socket.emit("lostandfound", "info")
-        return reserveGold
     }
 
     /**
@@ -4111,21 +3946,18 @@ export class Character extends Observer implements CharacterData {
     public async getTradeHistory(): Promise<TradeHistoryData> {
         if (!this.ready) throw new Error("We aren't ready yet [getTrackerData].")
 
-        const gotTradeHistoryData = new Promise<TradeHistoryData>((resolve, reject) => {
-            const gotCheck = (data: TradeHistoryData) => {
-                this.socket.off("trade_history", gotCheck)
-                resolve(data)
-            }
-
-            setTimeout(() => {
-                this.socket.off("trade_history", gotCheck)
-                reject(new Error("getTradeHistory timeout (5000ms)"))
-            }, 5000)
-            this.socket.once("trade_history", gotCheck)
+        return this.waitForSocketEvents<TradeHistoryData>({
+            label: "getTradeHistory",
+            timeoutMs: 5000,
+            events: {
+                trade_history: (data, { resolve }) => {
+                    resolve(data)
+                },
+            },
+            emit: () => {
+                this.socket.emit("trade_history")
+            },
         })
-
-        this.socket.emit("trade_history")
-        return gotTradeHistoryData
     }
 
     /**
@@ -4640,35 +4472,22 @@ export class Character extends Observer implements CharacterData {
     public async openChest(id: string): Promise<ChestOpenedData> {
         if (!this.ready) throw new Error("We aren't ready yet [openChest].")
         if (this.s.invis) throw new Error("You can't loot chests while invisible")
-        const chestOpened = new Promise<ChestOpenedData>((resolve, reject) => {
-            const openCheck = (data: ChestOpenedData) => {
-                if (data.id == id) {
-                    this.socket.off("chest_opened", openCheck)
-                    this.socket.off("game_response", failCheck)
-                    resolve(data)
-                }
-            }
-
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "string") {
+        return this.waitForSocketEvents<ChestOpenedData>({
+            label: "openChest",
+            events: {
+                chest_opened: (data, { resolve }) => {
+                    if (data.id == id) resolve(data)
+                },
+                game_response: (data, { reject }) => {
                     if (data == "loot_no_space") {
-                        this.socket.off("chest_opened", openCheck)
-                        this.socket.off("game_response", failCheck)
                         reject(new Error("No space in inventory to open chest."))
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("chest_opened", openCheck)
-                this.socket.off("game_response", failCheck)
-                reject(new Error(`openChest timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", failCheck)
-            this.socket.on("chest_opened", openCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("open_chest", { id: id })
+            },
         })
-        this.socket.emit("open_chest", { id: id })
-        return chestOpened
     }
 
     public async openMerchantStand(): Promise<void> {
@@ -4683,23 +4502,17 @@ export class Character extends Observer implements CharacterData {
         }
         if (stand == undefined) throw new Error("Could not find a suitable merchant stand in inventory.")
 
-        const opened = new Promise<void>((resolve, reject) => {
-            const checkStand = (data: CharacterData) => {
-                if (data.stand) {
-                    this.socket.off("player", checkStand)
-                    resolve()
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("player", checkStand)
-                reject(new Error(`openMerchantStand timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("player", checkStand)
+        return this.waitForSocketEvents<void>({
+            label: "openMerchantStand",
+            events: {
+                player: (data, { resolve }) => {
+                    if (data.stand) resolve()
+                },
+            },
+            emit: () => {
+                this.socket.emit("merchant", { num: stand })
+            },
         })
-
-        this.socket.emit("merchant", { num: stand })
-        return opened
     }
 
     public async playSlots(bet = 100_000, num = 50, dir: "up" | "down" = "up"): Promise<boolean> {
@@ -4707,32 +4520,24 @@ export class Character extends Observer implements CharacterData {
         if (this.s.xshotted) throw new Error("You can't play the slots while x-shotted.")
         if (this.gold < this.G.games.slots.gold) throw new Error("You don't have enough gold to play the slots.")
 
-        const playedSlots = new Promise<boolean>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("tavern", eventCheck)
-                clearTimeout(timeout)
-            }
-
-            const eventCheck = (data: TavernEventData) => {
-                if (data.name != this.id) return
-                if (data.type != "dice") return
-                if (data.event == "lost") {
-                    cleanup()
-                    resolve(false)
-                } else if (data.event == "won") {
-                    cleanup()
-                    resolve(true)
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error("playSlots timeout (30000ms)"))
-            }, 30000)
+        return this.waitForSocketEvents<boolean>({
+            label: "playSlots",
+            timeoutMs: 30000,
+            events: {
+                tavern: (data, { resolve }) => {
+                    if (data.name != this.id) return
+                    if (data.type != "dice") return
+                    if (data.event == "lost") {
+                        resolve(false)
+                    } else if (data.event == "won") {
+                        resolve(true)
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("bet", { dir: dir, gold: bet, num: num, type: "dice" })
+            },
         })
-        this.socket.emit("bet", { dir: dir, gold: bet, num: num, type: "dice" })
-
-        return playedSlots
     }
 
     // NOTE: UNTESTED
@@ -4891,46 +4696,32 @@ export class Character extends Observer implements CharacterData {
         if (!item) throw new Error(`We have no item in inventory slot ${itemPos} to sell.`)
         if (item.l) throw new Error(`We can't sell ${item.name}, because it is locked.`)
 
-        const sold = new Promise<boolean>((resolve, reject) => {
-            const soldCheck = (data: UIData) => {
-                if (data?.type == "-$" && data.name == this.id && parseInt(data.num) == itemPos) {
-                    if (data.item?.q && quantity !== data.item?.q) {
-                        this.socket.off("ui", soldCheck)
-                        this.socket.off("game_response", failCheck)
-                        reject(
-                            new Error(
-                                `Attempted to sell ${quantity} ${data.item.name}(s), but actually sold ${data.item.q}.`,
-                            ),
-                        )
-                    } else {
-                        this.socket.off("ui", soldCheck)
-                        this.socket.off("game_response", failCheck)
-                        resolve(true)
+        return this.waitForSocketEvents<boolean>({
+            label: "sell",
+            events: {
+                ui: (data, { resolve, reject }) => {
+                    if (data?.type == "-$" && data.name == this.id && parseInt(data.num) == itemPos) {
+                        if (data.item?.q && quantity !== data.item?.q) {
+                            reject(
+                                new Error(
+                                    `Attempted to sell ${quantity} ${data.item.name}(s), but actually sold ${data.item.q}.`,
+                                ),
+                            )
+                        } else {
+                            resolve(true)
+                        }
                     }
-                }
-            }
-
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "string") {
+                },
+                game_response: (data, { reject }) => {
                     if (data == "item_locked") {
-                        this.socket.off("ui", soldCheck)
-                        this.socket.off("game_response", failCheck)
                         reject(new Error(`We can't sell ${item.name}, because it is locked.`))
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("ui", soldCheck)
-                this.socket.off("game_response", failCheck)
-                reject(new Error(`sell timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("ui", soldCheck)
-            this.socket.on("game_response", failCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("sell", { num: itemPos, quantity: quantity })
+            },
         })
-
-        this.socket.emit("sell", { num: itemPos, quantity: quantity })
-        return sold
     }
 
     public async sellToMerchant(id: string, slot: TradeSlotType, rid: string, q: number): Promise<void> {
@@ -4949,38 +4740,25 @@ export class Character extends Observer implements CharacterData {
         const ourItem = this.locateItem(item.name, this.items, { level: item.level, locked: false })
         if (ourItem == undefined) throw new Error(`We do not have a ${item.name} to sell to ${id}.`)
 
-        const sold = new Promise<void>((resolve, reject) => {
-            const soldCheck = (data: UIData) => {
-                if (data.type == "+$$" && data.seller == this.id && data.buyer == id) {
-                    this.socket.off("game_response", failCheck)
-                    this.socket.off("ui", soldCheck)
-                    resolve()
-                }
-            }
-
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "string") {
+        // TODO: Add a check that the merchant has enough money
+        return this.waitForSocketEvents<void>({
+            label: "sellToMerchant",
+            events: {
+                ui: (data, { resolve }) => {
+                    if (data.type == "+$$" && data.seller == this.id && data.buyer == id) {
+                        resolve()
+                    }
+                },
+                game_response: (data, { reject }) => {
                     if (data == "trade_bspace") {
-                        this.socket.off("game_response", failCheck)
-                        this.socket.off("ui", soldCheck)
                         reject(new Error(`${id} doesn't have enough space, so we can't sell items.`))
                     }
-                }
-            }
-
-            // TODO: Add a check that the merchant has enough money
-
-            setTimeout(() => {
-                this.socket.off("game_response", failCheck)
-                this.socket.off("ui", soldCheck)
-                reject(new Error(`sellToMerchant timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("ui", soldCheck)
-            this.socket.on("game_response", failCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("trade_sell", { id: id, q: q, rid: rid, slot: slot })
+            },
         })
-
-        this.socket.emit("trade_sell", { id: id, q: q, rid: rid, slot: slot })
-        return sold
     }
 
     public async sendCM(to: string[], message: unknown): Promise<void> {
@@ -5102,27 +4880,23 @@ export class Character extends Observer implements CharacterData {
         if (Tools.squaredDistance(this, player) > Constants.NPC_INTERACTION_DISTANCE_SQUARED)
             throw new Error(`We are too far away from ${to} to send gold.`)
 
-        const goldSent: Promise<number> = new Promise<number>((resolve, reject) => {
-            const sentCheck = (data: GameResponseData) => {
-                if (data == "trade_get_closer") {
-                    this.socket.off("game_response", sentCheck)
-                    reject(new Error(`We are too far away from ${to} to send gold.`))
-                } else if (typeof data == "object" && data.response == "gold_sent" && data.name == to) {
-                    if (data.gold !== amount)
-                        console.warn(`We wanted to send ${to} ${amount} gold, but we sent ${data.gold}.`)
-                    this.socket.off("game_response", sentCheck)
-                    resolve(data.gold)
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", sentCheck)
-                reject(new Error(`sendGold timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", sentCheck)
+        return this.waitForSocketEvents<number>({
+            label: "sendGold",
+            events: {
+                game_response: (data, { resolve, reject }) => {
+                    if (data == "trade_get_closer") {
+                        reject(new Error(`We are too far away from ${to} to send gold.`))
+                    } else if (typeof data == "object" && data.response == "gold_sent" && data.name == to) {
+                        if (data.gold !== amount)
+                            console.warn(`We wanted to send ${to} ${amount} gold, but we sent ${data.gold}.`)
+                        resolve(data.gold)
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("send", { gold: amount, name: to })
+            },
         })
-        this.socket.emit("send", { gold: amount, name: to })
-        return goldSent
     }
 
     public async sendItem(to: string, inventoryPos: number, quantity = 1): Promise<void> {
@@ -5134,35 +4908,29 @@ export class Character extends Observer implements CharacterData {
 
         const item = this.items[inventoryPos]
 
-        const itemSent = new Promise<void>((resolve, reject) => {
-            const sentCheck = (data: GameResponseData) => {
-                if (data == "trade_get_closer") {
-                    this.socket.off("game_response", sentCheck)
-                    reject(new Error(`sendItem failed, ${to} is too far away`))
-                } else if (data == "send_no_space") {
-                    this.socket.off("game_response", sentCheck)
-                    reject(new Error(`sendItem failed, ${to} has no inventory space`))
-                } else if (
-                    typeof data == "object" &&
-                    data.response == "item_sent" &&
-                    data.name == to &&
-                    data.item == item.name &&
-                    data.q == quantity
-                ) {
-                    this.socket.off("game_response", sentCheck)
-                    resolve()
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", sentCheck)
-                reject(new Error(`sendItem timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("game_response", sentCheck)
+        return this.waitForSocketEvents<void>({
+            label: "sendItem",
+            events: {
+                game_response: (data, { resolve, reject }) => {
+                    if (data == "trade_get_closer") {
+                        reject(new Error(`sendItem failed, ${to} is too far away`))
+                    } else if (data == "send_no_space") {
+                        reject(new Error(`sendItem failed, ${to} has no inventory space`))
+                    } else if (
+                        typeof data == "object" &&
+                        data.response == "item_sent" &&
+                        data.name == to &&
+                        data.item == item.name &&
+                        data.q == quantity
+                    ) {
+                        resolve()
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("send", { name: to, num: inventoryPos, q: quantity })
+            },
         })
-
-        this.socket.emit("send", { name: to, num: inventoryPos, q: quantity })
-        return itemSent
     }
 
     /**
@@ -5770,32 +5538,22 @@ export class Character extends Observer implements CharacterData {
         if (this.esize < 1) throw new Error("We don't have any empty inventory slots to split this stack into.")
         const emptySlot = this.getFirstEmptyInventorySlot(this.items)
 
-        const split = new Promise<number>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("player", splitCheck)
-                clearTimeout(timeout)
-            }
+        return this.waitForSocketEvents<number>({
+            label: "splitItem",
+            events: {
+                player: (data, { resolve }) => {
+                    if (!data.items[emptySlot]) return // No item in the slot
+                    if (data.items[emptySlot].name !== itemInfo.name) return // Name doesn't match
+                    if (data.items[emptySlot].q !== q) return // Quantities don't match
 
-            const splitCheck = (data: CharacterData) => {
-                if (!data.items[emptySlot]) return // No item in the slot
-                if (data.items[emptySlot].name !== itemInfo.name) return // Name doesn't match
-                if (data.items[emptySlot].q !== q) return // Quantities don't match
-
-                // We successfully split the stack!
-                cleanup()
-                resolve(emptySlot)
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`splitItem timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("player", splitCheck)
+                    // We successfully split the stack!
+                    resolve(emptySlot)
+                },
+            },
+            emit: () => {
+                this.socket.emit("split", { num: pos, quantity: q })
+            },
         })
-
-        this.socket.emit("split", { num: pos, quantity: q })
-        return split
     }
 
     // NOTE: UNTESTED
@@ -5890,33 +5648,29 @@ export class Character extends Observer implements CharacterData {
         const itemDataA = this.bank[pack][itemPosA]
         const itemDataB = this.bank[pack][itemPosB]
 
-        const itemsSwapped = new Promise<void>((resolve, reject) => {
-            const successCheck = (data: CharacterData) => {
-                const checkItemDataA = data.user[pack][itemPosA]
-                const checkItemDataB = data.user[pack][itemPosB]
+        return this.waitForSocketEvents<void>({
+            label: "swapBankItems",
+            events: {
+                player: (data, { resolve }) => {
+                    const checkItemDataA = data.user[pack][itemPosA]
+                    const checkItemDataB = data.user[pack][itemPosB]
 
-                if (isDeepStrictEqual(checkItemDataB, itemDataA) && isDeepStrictEqual(checkItemDataA, itemDataB)) {
-                    // We swapped them
-                    this.socket.off("player", successCheck)
-                    resolve()
-                }
+                    if (isDeepStrictEqual(checkItemDataB, itemDataA) && isDeepStrictEqual(checkItemDataA, itemDataB)) {
+                        // We swapped them
+                        resolve()
+                        return
+                    }
 
-                if (itemDataB.q !== undefined && checkItemDataB.q == itemDataA.q + itemDataB.q) {
-                    // We stacked them
-                    this.socket.off("player", successCheck)
-                    resolve()
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("player", successCheck)
-                reject(new Error(`swapBankItems timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-            this.socket.on("player", successCheck)
+                    if (itemDataB.q !== undefined && checkItemDataB.q == itemDataA.q + itemDataB.q) {
+                        // We stacked them
+                        resolve()
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("bank", { a: itemPosA, b: itemPosB, operation: "move", pack: pack })
+            },
         })
-
-        this.socket.emit("bank", { a: itemPosA, b: itemPosB, operation: "move", pack: pack })
-        return itemsSwapped
     }
 
     /**
@@ -5939,25 +5693,20 @@ export class Character extends Observer implements CharacterData {
     public async takeMailItem(mailID: string): Promise<void> {
         if (!this.ready) throw new Error("We aren't ready yet [takeMailItem].")
 
-        const itemReceived = new Promise<void>((resolve, reject) => {
-            const successCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
-                    if (data.response == "mail_item_taken") {
-                        this.socket.off("game_response", successCheck)
+        return this.waitForSocketEvents<void>({
+            label: "takeMailItem",
+            timeoutMs: 5000,
+            events: {
+                game_response: (data, { resolve }) => {
+                    if (typeof data == "object" && data.response == "mail_item_taken") {
                         resolve()
                     }
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", successCheck)
-                reject(new Error("takeMailItem timeout (5000ms)"))
-            }, 5000)
-            this.socket.on("game_response", successCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("mail_take_item", { id: mailID })
+            },
         })
-
-        this.socket.emit("mail_take_item", { id: mailID })
-        return itemReceived
     }
 
     /**
@@ -6105,9 +5854,12 @@ export class Character extends Observer implements CharacterData {
 
         const slotInfo = this.slots[slot]
 
-        const unequipped = new Promise<number>((resolve, reject) => {
-            const unequipCheck = (data: CharacterData) => {
-                if (data.slots[slot] === null) {
+        return this.waitForSocketEvents<number>({
+            label: "unequip",
+            events: {
+                player: (data, { resolve }) => {
+                    if (data.slots[slot] !== null) return
+
                     // Look for the unequipped item in the inventory
                     let inventorySlot: number = undefined
                     for (let i = data.isize - 1; i > 0; i--) {
@@ -6129,21 +5881,13 @@ export class Character extends Observer implements CharacterData {
                         }
                     }
 
-                    this.socket.off("player", unequipCheck)
                     resolve(inventorySlot)
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("player", unequipCheck)
-                reject(new Error(`unequip timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("player", unequipCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("unequip", { slot: slot })
+            },
         })
-
-        this.socket.emit("unequip", { slot: slot })
-        return unequipped
     }
 
     /**
@@ -6219,79 +5963,54 @@ export class Character extends Observer implements CharacterData {
         }
 
         // Check if the upgrade started
-        const upgradeStarted = new Promise<QInfo>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("game_response", gameResponseCheck)
-                this.socket.off("player", playerCheck)
-                clearTimeout(timeout)
-            }
-
-            const gameResponseCheck = (data: GameResponseData) => {
-                if (typeof data == "string") {
-                    if (!data.startsWith("upgrade")) return
-                    cleanup()
-                    reject(new Error(`Failed to upgrade (${data})`))
-                } else if (typeof data == "object") {
-                    if ((data as any).place !== "upgrade") return
-                    cleanup()
-                    reject(new Error(`Failed to upgrade (${data.response})`))
-                }
-            }
-
-            const playerCheck = (data: CharacterData) => {
-                if (data.q.upgrade) {
-                    cleanup()
-                    resolve(data.q)
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`Failed to upgrade (Timeout (${Constants.TIMEOUT}ms))`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("game_response", gameResponseCheck)
-            this.socket.on("player", playerCheck)
+        const upgradeStarted = await this.waitForSocketEvents<QInfo>({
+            label: "upgrade",
+            events: {
+                game_response: (data, { reject }) => {
+                    if (typeof data == "string") {
+                        if (!data.startsWith("upgrade")) return
+                        reject(new Error(`Failed to upgrade (${data})`))
+                    } else if (typeof data == "object") {
+                        if ((data as any).place !== "upgrade") return
+                        reject(new Error(`Failed to upgrade (${data.response})`))
+                    }
+                },
+                player: (data, { resolve }) => {
+                    if (data.q.upgrade) resolve(data.q)
+                },
+            },
+            emit: () => {
+                this.socket.emit("upgrade", {
+                    clevel: this.items[itemPos].level,
+                    item_num: itemPos,
+                    offering_num: offeringPos,
+                    scroll_num: scrollPos,
+                })
+            },
         })
-
-        this.socket.emit("upgrade", {
-            clevel: this.items[itemPos].level,
-            item_num: itemPos,
-            offering_num: offeringPos,
-            scroll_num: scrollPos,
-        })
-        const timeoutMS = (await upgradeStarted).upgrade.ms + Constants.TIMEOUT
+        const timeoutMS = upgradeStarted.upgrade.ms + Constants.TIMEOUT
 
         // Check for the upgrade result
-        return new Promise<boolean>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("player", playerCheck)
-                clearTimeout(timeout)
-            }
-
-            const playerCheck = (data: CharacterData) => {
-                if (data.hitchhikers) {
+        return this.waitForSocketEvents<boolean>({
+            label: "upgrade",
+            timeoutMs: timeoutMS,
+            events: {
+                player: (data, { resolve }) => {
+                    if (!data.hitchhikers) return
                     for (const [hitchHikerEvent, hitchHikerData] of data.hitchhikers) {
                         if (hitchHikerEvent == "game_response" && typeof hitchHikerData == "object") {
                             const newData = hitchHikerData as GameResponseDataObject
                             if (newData.response == "upgrade_success") {
-                                cleanup()
                                 resolve(true)
+                                return
                             } else if (newData.response == "upgrade_fail") {
-                                cleanup()
                                 resolve(false)
+                                return
                             }
                         }
                     }
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`Failed to upgrade (Timeout: ${timeoutMS}ms)`))
-            }, timeoutMS)
-
-            this.socket.on("player", playerCheck)
+                },
+            },
         })
     }
 
@@ -6302,23 +6021,17 @@ export class Character extends Observer implements CharacterData {
         const gItem = this.G.items[item.name]
         if (gItem.type !== "pot") throw new Error(`The item provided (${itemPos}) is not a potion.`)
 
-        const usedPotion = new Promise<void>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("eval", healCheck)
-                this.socket.off("game_response", failCheck)
-                clearTimeout(timeout)
-            }
-
-            const healCheck = (data: EvalData) => {
-                if (typeof data === "string") return
-                if (data.code && data.code.includes("pot_timeout")) {
-                    cleanup()
-                    resolve()
-                }
-            }
-
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "object") {
+        return this.waitForSocketEvents<void>({
+            label: "usePotion",
+            events: {
+                eval: (data, { resolve }) => {
+                    if (typeof data === "string") return
+                    if (data.code && data.code.includes("pot_timeout")) {
+                        resolve()
+                    }
+                },
+                game_response: (data, { reject }) => {
+                    if (typeof data !== "object") return
                     if (
                         (data.response == "cant_equip" || data.response == "not_ready") &&
                         data.place == "equip" &&
@@ -6329,23 +6042,14 @@ export class Character extends Observer implements CharacterData {
                             this.setNextSkill("regen_hp", next)
                             this.setNextSkill("regen_mp", next)
                         }
-                        cleanup()
                         reject(new Error(`Failed to use Potion (${data.response})`))
                     }
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error(`usePotion timeout (${Constants.TIMEOUT}ms)`))
-            }, Constants.TIMEOUT)
-
-            this.socket.on("eval", healCheck)
-            this.socket.on("game_response", failCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("equip", { consume: true, num: itemPos })
+            },
         })
-
-        this.socket.emit("equip", { consume: true, num: itemPos })
-        return usedPotion
     }
 
     // TODO: This will probably reject because the move doesn't match with the destination
@@ -6456,24 +6160,21 @@ export class Character extends Observer implements CharacterData {
 
         const itemCount = this.countItem(item.name)
 
-        const withdrawn = new Promise<void>((resolve, reject) => {
-            const checkWithdrawal = (data: CharacterData) => {
-                const newCount = this.countItem(item.name, data.items)
-                if ((item.q && newCount == itemCount + item.q) || (!item.q && newCount == itemCount + 1)) {
-                    this.socket.off("player", checkWithdrawal)
-                    return resolve()
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("player", checkWithdrawal)
-                reject(new Error("withdrawItem timeout(2500ms)"))
-            }, 2500)
-            this.socket.on("player", checkWithdrawal)
+        return this.waitForSocketEvents<void>({
+            label: "withdrawItem",
+            timeoutMs: 2500,
+            events: {
+                player: (data, { resolve }) => {
+                    const newCount = this.countItem(item.name, data.items)
+                    if ((item.q && newCount == itemCount + item.q) || (!item.q && newCount == itemCount + 1)) {
+                        resolve()
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("bank", { inv: inventoryPos, operation: "swap", pack: bankPack, str: bankPos })
+            },
         })
-
-        this.socket.emit("bank", { inv: inventoryPos, operation: "swap", pack: bankPack, str: bankPos })
-        return withdrawn
     }
 
     /**
