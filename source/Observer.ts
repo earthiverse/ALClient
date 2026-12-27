@@ -34,6 +34,8 @@ import isNumber from "is-number"
 import type { UpdateQuery } from "mongoose"
 import { ServerModel } from "./database/servers/servers.model.js"
 import { InstanceModel } from "./database/instances/instances.model.js"
+import { PendingRequestTracker, waitForSocketEvents } from "./SocketRequest.js"
+import type { SocketRequestOptions } from "./SocketRequest.js"
 
 export class Observer {
     public socket: Socket<ServerToClientEvents, ClientToServerEvents>
@@ -47,8 +49,8 @@ export class Observer {
     public entities = new Map<string, Entity>()
 
     protected secret?: string
+    protected pendingRequests = new PendingRequestTracker()
     protected pingIndex = 0
-    protected pingMap = new Map<string, { log: boolean; time: number }>()
     protected pingNum = 1
     private static pingsPerServer = new Map<string, number[]>()
     public pings: number[] = []
@@ -96,6 +98,7 @@ export class Observer {
             path: this.serverData.path,
             query,
             reconnection: reconnect,
+            timeout: Constants.CONNECT_TIMEOUT_MS,
             transports: ["websocket"],
             secure: this.serverData.secure,
         })
@@ -186,7 +189,9 @@ export class Observer {
             }
         })
 
-        this.socket.on("disconnect", () => {
+        this.socket.on("disconnect", (reason) => {
+            this.pendingRequests.rejectAll(reason)
+
             // Save the ping data if we reconnect to the same server
             if (!this.serverData || !this.pings || this.pings.length == 0) return
             const key = `${this.serverData.region}${this.serverData.name}`
@@ -280,20 +285,6 @@ export class Observer {
 
         this.socket.on("new_map", (data: NewMapData) => {
             this.parseNewMap(data)
-        })
-
-        this.socket.on("ping_ack", (data: { id: string }) => {
-            const ping = this.pingMap.get(data.id)
-            if (ping) {
-                // Add the new ping
-                const time = Date.now() - ping.time
-                this.pings[this.pingIndex++] = time
-                this.pingIndex = this.pingIndex % Constants.MAX_PINGS
-                if (ping.log) console.log(`Ping: ${time}`)
-
-                // Remove the ping from the map
-                this.pingMap.delete(data.id)
-            }
         })
 
         this.socket.on("server_info", (data: ServerInfoData) => {
@@ -441,27 +432,66 @@ export class Observer {
 
         if (start) {
             console.debug(`Connecting to ${this.serverData.region} ${this.serverData.name}...`)
-            const connected = new Promise<void>((resolve, reject) => {
-                this.socket.on("welcome", (data: WelcomeData) => {
-                    if (data.region !== this.serverData.region || data.name !== this.serverData.name) {
-                        reject(
-                            new Error(
-                                `We wanted the server ${this.serverData.region}${this.serverData.name}, but we are on ${data.region}${data.name}.`,
-                            ),
-                        )
-                    } else {
-                        this.socket.emit("loaded", { height: 1080, scale: 2, success: 1, width: 1920 } as LoadedData)
-                        resolve()
-                    }
-                })
+            try {
+                await this.waitForSocketEvents<void>({
+                    label: "connect",
+                    timeoutMs: Constants.CONNECT_TIMEOUT_MS,
+                    canRunWhileDisconnected: true,
+                    events: {
+                        welcome: (data, { resolve, reject }) => {
+                            if (data.region !== this.serverData.region || data.name !== this.serverData.name) {
+                                reject(
+                                    new Error(
+                                        `We wanted the server ${this.serverData.region}${this.serverData.name}, but we are on ${data.region}${data.name}.`,
+                                    ),
+                                )
+                                return
+                            }
 
-                setTimeout(() => {
-                    reject(new Error(`Failed to start within ${Constants.CONNECT_TIMEOUT_MS / 1000}s.`))
-                }, Constants.CONNECT_TIMEOUT_MS)
-            })
-            this.socket.open()
-            return connected
+                            this.socket.emit("loaded", {
+                                height: 1080,
+                                scale: 2,
+                                success: 1,
+                                width: 1920,
+                            } as LoadedData)
+                            resolve()
+                        },
+                    },
+                    emit: () => {
+                        this.socket.open()
+                    },
+                })
+            } catch (error) {
+                this.disconnect()
+                throw error
+            }
         }
+    }
+
+    /**
+     * Disconnects from the server, rejects pending socket requests, and removes socket listeners.
+     */
+    public disconnect(): void {
+        if (this.socket) {
+            this.socket.disconnect()
+        }
+
+        // Reject requests still pending before the socket connected, when socket.disconnect() does not emit "disconnect"
+        this.pendingRequests.rejectAll("io client disconnect")
+
+        if (this.socket) {
+            this.socket.off()
+        }
+    }
+
+    /**
+     * Waits for one of the given socket events to settle, cleaning up timers and listeners automatically.
+     */
+    public waitForSocketEvents<T>(options: Omit<SocketRequestOptions<T>, "tracker">): Promise<T> {
+        return waitForSocketEvents(this.socket, {
+            ...options,
+            tracker: this.pendingRequests,
+        })
     }
 
     /**
@@ -1008,37 +1038,28 @@ export class Observer {
     }
 
     public async sendPing(log = true): Promise<number> {
-        // Get the next pingID
         const pingID = this.pingNum.toString()
         this.pingNum++
+        const sentAt = Date.now()
 
-        // Set the pingID in the map
-        this.pingMap.set(pingID, { log: log, time: Date.now() })
+        return this.waitForSocketEvents<number>({
+            label: "ping",
+            timeoutMs: 5000,
+            events: {
+                ping_ack: (data, { resolve }) => {
+                    if (data.id !== pingID) return
 
-        const promise = new Promise<number>((resolve, reject) => {
-            const cleanup = () => {
-                this.socket.off("ping_ack", pingListener)
-                clearTimeout(timeout)
-            }
+                    const time = Date.now() - sentAt
+                    this.pings[this.pingIndex++] = time
+                    this.pingIndex = this.pingIndex % Constants.MAX_PINGS
+                    if (log) console.log(`Ping: ${time}`)
 
-            const pingListener = (data: { id: string }) => {
-                if (data.id == pingID) {
-                    const time = Date.now() - this.pingMap.get(pingID)?.time
-                    cleanup()
                     resolve(time)
-                }
-            }
-
-            const timeout = setTimeout(() => {
-                cleanup()
-                reject(new Error("ping timeout (5000ms)"))
-            }, 5000)
-
-            this.socket.on("ping_ack", pingListener)
+                },
+            },
+            emit: () => {
+                this.socket.emit("ping_trig", { id: pingID })
+            },
         })
-
-        // Get the ping
-        this.socket.emit("ping_trig", { id: pingID })
-        return promise
     }
 }
