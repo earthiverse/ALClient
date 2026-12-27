@@ -1,12 +1,3 @@
-import type {
-    CharacterData,
-    DisappearingTextData,
-    GameLogData,
-    GameResponseData,
-    SkillTimeoutData,
-    UIData,
-    UIDataFishingMining,
-} from "./definitions/adventureland-server.js"
 import type { TradeSlotType } from "./definitions/adventureland.js"
 import { Constants } from "./Constants.js"
 import { PingCompensatedCharacter } from "./PingCompensatedCharacter.js"
@@ -30,45 +21,29 @@ export class Merchant extends PingCompensatedCharacter {
         // Start fishing
         const started = this.getResponsePromise("fishing")
         this.socket.emit("skill", { name: "fishing" })
-        return started.then(() => {
-            return new Promise<string>((resolve, reject) => {
-                const cleanup = () => {
-                    this.socket.off("ui", noneCheck)
-                    this.socket.off("game_log", logCheck)
-                    this.socket.off("skill_timeout", cooldownCheck)
-                    clearTimeout(timeout)
-                }
+        await started
 
-                const noneCheck = (data: UIDataFishingMining) => {
+        let log: string | undefined
+        return this.waitForSocketEvents<string | undefined>({
+            label: "fish",
+            timeoutMs: 20000,
+            events: {
+                ui: (data, { resolve }) => {
                     if (data.type == "fishing_none") {
-                        cleanup()
                         resolve("We didn't fish anything.")
                     }
-                }
-
-                let log: string
-                const logCheck = (data: GameLogData) => {
+                },
+                game_log: (data) => {
                     if (typeof data !== "object") return
                     const fishRegex = /^Fished an* .+/.exec(data.message)
                     if (fishRegex) log = fishRegex[0]
-                }
-
-                const cooldownCheck = (data: SkillTimeoutData) => {
+                },
+                skill_timeout: (data, { resolve }) => {
                     if (data.name == "fishing") {
-                        cleanup()
                         resolve(log)
                     }
-                }
-
-                const timeout = setTimeout(() => {
-                    cleanup()
-                    reject(new Error("fish timeout (20000ms)"))
-                }, 20000)
-
-                this.socket.on("ui", noneCheck)
-                this.socket.on("game_log", logCheck)
-                this.socket.on("skill_timeout", cooldownCheck)
-            })
+                },
+            },
         })
     }
 
@@ -171,55 +146,35 @@ export class Merchant extends PingCompensatedCharacter {
             }
         }
 
-        const listed = new Promise<void>((resolve, reject) => {
-            const failCheck1 = (data: GameResponseData) => {
-                if (typeof data == "string") {
+        return this.waitForSocketEvents<void>({
+            label: "listForSale",
+            events: {
+                game_response: (data, { reject }) => {
                     if (data == "slot_occupied") {
-                        this.socket.off("game_response", failCheck1)
-                        this.socket.off("disappearing_text", failCheck2)
-                        this.socket.off("player", successCheck)
                         reject(new Error(`We are already listing something in ${tradeSlot}.`))
                     }
-                }
-            }
-
-            const failCheck2 = (data: DisappearingTextData) => {
-                if (data.message == "CAN'T EQUIP" && data.id == this.id) {
-                    this.socket.off("game_response", failCheck1)
-                    this.socket.off("disappearing_text", failCheck2)
-                    this.socket.off("player", successCheck)
-                    reject(new Error(`We failed listing the item in ${tradeSlot}.`))
-                }
-            }
-
-            const successCheck = (data: CharacterData) => {
-                const newTradeSlot = data.slots[tradeSlot]
-                if (newTradeSlot && newTradeSlot.name == itemInfo.name && newTradeSlot.q == quantity) {
-                    this.socket.off("game_response", failCheck1)
-                    this.socket.off("disappearing_text", failCheck2)
-                    this.socket.off("player", successCheck)
-                    resolve()
-                }
-            }
-
-            setTimeout(() => {
-                this.socket.off("game_response", failCheck1)
-                this.socket.off("disappearing_text", failCheck2)
-                this.socket.off("player", successCheck)
-                reject(new Error("listForSale timeout (1000ms)"))
-            }, 1000)
-            this.socket.on("game_response", failCheck1)
-            this.socket.on("disappearing_text", failCheck2)
-            this.socket.on("player", successCheck)
+                },
+                disappearing_text: (data, { reject }) => {
+                    if (data.message == "CAN'T EQUIP" && data.id == this.id) {
+                        reject(new Error(`We failed listing the item in ${tradeSlot}.`))
+                    }
+                },
+                player: (data, { resolve }) => {
+                    const newTradeSlot = data.slots[tradeSlot]
+                    if (newTradeSlot && newTradeSlot.name == itemInfo.name && newTradeSlot.q == quantity) {
+                        resolve()
+                    }
+                },
+            },
+            emit: () => {
+                this.socket.emit("equip", {
+                    num: itemPos,
+                    price: price,
+                    q: quantity,
+                    slot: tradeSlot,
+                })
+            },
         })
-
-        this.socket.emit("equip", {
-            num: itemPos,
-            price: price,
-            q: quantity,
-            slot: tradeSlot,
-        })
-        return listed
     }
 
     /**
@@ -260,44 +215,34 @@ export class Merchant extends PingCompensatedCharacter {
             if (this.slots[tradeSlot]) throw new Error(`We already have something listed in '${tradeSlot}'.`)
             if (this.slots[tradeSlot] === undefined) throw new Error(`We don't have a trade slot '${tradeSlot}'.`)
         }
-        const wishListed = new Promise<void>((resolve, reject) => {
-            const successCheck = (data: CharacterData) => {
-                const newTradeSlot = data.slots[tradeSlot]
-                if (!newTradeSlot) return // No data (yet?)
-                if (!newTradeSlot.b) return
-                if (newTradeSlot.name !== itemName) return
-                if (newTradeSlot.q !== quantity) return
-                if (newTradeSlot.price !== price) return
-
-                this.socket.off("player", successCheck)
-                this.socket.off("game_response", failCheck)
-                resolve()
-            }
-            const failCheck = (data: GameResponseData) => {
-                if (typeof data == "string") {
+        return this.waitForSocketEvents<void>({
+            label: "listForPurchase",
+            events: {
+                player: (data, { resolve }) => {
+                    const newTradeSlot = data.slots[tradeSlot]
+                    if (!newTradeSlot) return // No data (yet?)
+                    if (!newTradeSlot.b) return
+                    if (newTradeSlot.name !== itemName) return
+                    if (newTradeSlot.q !== quantity) return
+                    if (newTradeSlot.price !== price) return
+                    resolve()
+                },
+                game_response: (data, { reject }) => {
                     if (data == "slot_occupied") {
-                        this.socket.off("player", successCheck)
-                        this.socket.off("game_response", failCheck)
                         reject(new Error(`We already have something listed in '${tradeSlot}'.`))
                     }
-                }
-            }
-            setTimeout(() => {
-                this.socket.off("player", successCheck)
-                this.socket.off("game_response", failCheck)
-                reject(new Error("listForPurchase timeout (1000ms)"))
-            }, 1000)
-            this.socket.on("player", successCheck)
-            this.socket.on("game_response", failCheck)
+                },
+            },
+            emit: () => {
+                this.socket.emit("trade_wishlist", {
+                    level: level,
+                    name: itemName,
+                    price: price,
+                    q: quantity,
+                    slot: tradeSlot,
+                })
+            },
         })
-        this.socket.emit("trade_wishlist", {
-            level: level,
-            name: itemName,
-            price: price,
-            q: quantity,
-            slot: tradeSlot,
-        })
-        return wishListed
     }
 
     public async merchantCourage(): Promise<unknown> {
@@ -316,45 +261,29 @@ export class Merchant extends PingCompensatedCharacter {
         // Start mining
         const started = this.getResponsePromise("mining")
         this.socket.emit("skill", { name: "mining" })
-        return started.then(() => {
-            return new Promise<string>((resolve, reject) => {
-                const cleanup = () => {
-                    this.socket.off("ui", noneCheck)
-                    this.socket.off("game_log", logCheck)
-                    this.socket.off("skill_timeout", cooldownCheck)
-                    clearTimeout(timeout)
-                }
+        await started
 
-                const noneCheck = (data: UIData) => {
+        let log: string | undefined
+        return this.waitForSocketEvents<string | undefined>({
+            label: "mine",
+            timeoutMs: 20000,
+            events: {
+                ui: (data, { resolve }) => {
                     if (data.type == "mining_none") {
-                        cleanup()
                         resolve("We didn't mine anything.")
                     }
-                }
-
-                let log: string
-                const logCheck = (data: GameLogData) => {
+                },
+                game_log: (data) => {
                     if (typeof data !== "object") return
                     const mineRegex = /^Mined an* .+/.exec(data.message)
                     if (mineRegex) log = mineRegex[0]
-                }
-
-                const cooldownCheck = (data: SkillTimeoutData) => {
+                },
+                skill_timeout: (data, { resolve }) => {
                     if (data.name == "mining") {
-                        cleanup()
                         resolve(log)
                     }
-                }
-
-                const timeout = setTimeout(() => {
-                    cleanup()
-                    reject(new Error("mine timeout (20000ms)"))
-                }, 20000)
-
-                this.socket.on("ui", noneCheck)
-                this.socket.on("game_log", logCheck)
-                this.socket.on("skill_timeout", cooldownCheck)
-            })
+                },
+            },
         })
     }
 
